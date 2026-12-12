@@ -1,6 +1,6 @@
 -- Settings and persistence --------------------------------------------------
 local NAME = "Wilds Rehydrated"
-local VERSION = "0.1.0-preview.5"
+local VERSION = "6.0.0-preview.6"
 local settings = require("WildsRehydrated/settings")
 local preset_files = require("WildsRehydrated/preset_files")
 local persistence = require("WildsRehydrated/persistence")
@@ -52,7 +52,6 @@ end
 local preset_view={available=type(fs and fs.glob)=="function",ready=false,
     files={},invalid={},missing_luts=preset_files.missing_luts}
 local preset_pending=false
-local slot_request
 local refresh_requested,export_request,import_request
 
 local function preset_notice(message,is_error)
@@ -61,11 +60,6 @@ end
 
 local function process_preset_files()
     preset_pending=false
-    if slot_request then
-        local request=slot_request
-        slot_request=nil
-        if write_slots(request.candidate) then preset_notice(request.notice,false) end
-    end
     local refresh,export,import=refresh_requested,export_request,import_request
     refresh_requested,export_request,import_request=nil,nil,nil
     -- Read the selected file before an export in the same frame can overwrite it.
@@ -141,10 +135,9 @@ function actions.import_file(index,file)
 end
 function actions.save_slot(index,name)
     if index<1 or index>settings.preset_slots then return end
-    local candidate=settings.sanitize_slots(slot_request and slot_request.candidate or slots)
+    local candidate=settings.sanitize_slots(slots)
     candidate[index]={name=settings.clean_name(name),settings=settings.preset_snapshot(cfg)}
-    slot_request={candidate=candidate,notice="Saved "..candidate[index].name.."."}
-    preset_pending=true
+    if write_slots(candidate) then status.notice="Saved "..candidate[index].name..".";status.notice_error=false end
 end
 function actions.load_slot(index)
     if not slots[index] then return end
@@ -155,9 +148,8 @@ function actions.load_slot(index)
 end
 function actions.delete_slot(index)
     if not slots[index] then return end
-    local candidate=settings.sanitize_slots(slot_request and slot_request.candidate or slots);candidate[index]=nil
-    slot_request={candidate=candidate,notice="Preset slot cleared."}
-    preset_pending=true
+    local candidate=settings.sanitize_slots(slots);candidate[index]=nil
+    if write_slots(candidate) then status.notice="Preset slot cleared.";status.notice_error=false end
 end
 
 local catalog_entries, last_observation, last_writes, last_restores, last_error

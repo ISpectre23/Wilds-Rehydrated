@@ -1,9 +1,6 @@
 """Run the Wilds Rehydrated Lua host tests with an existing Lupa installation."""
 import argparse
-from hashlib import sha256
-import subprocess
-import tempfile
-from zipfile import ZipFile
+import runpy
 from pathlib import Path
 import sys
 
@@ -18,22 +15,7 @@ def main():
     from lupa.lua54 import LuaRuntime
 
     root = Path(__file__).resolve().parents[1]
-    with tempfile.TemporaryDirectory() as folder:
-        package = Path(folder) / "preview.zip"
-        subprocess.run([sys.executable, str(root / "tools/package_mod.py"), str(package)], check=True)
-        with ZipFile(package) as archive:
-            expected = {
-                "WildsRehydratedTitle.ttf": "979c11c2c0a3f55093049d6c1929fa16731b93fa8d3549e14fa95531b12d80ec",
-                "OFL.txt": "c1408138e7680ce7c22503752f31c3690d3b021694b0d1304b457b0cfec06643",
-            }
-            for name in expected:
-                path = "reframework/fonts/WildsRehydrated/" + name
-                assert archive.read(path) == (root / path).read_bytes()
-                assert sha256(archive.read(path)).hexdigest() == expected[name]
-            assert "reframework/autorun/WildsRehydrated/preset_files.lua" in archive.namelist()
-            assert archive.read("reframework/autorun/WildsRehydrated/LICENSE.txt") == (root / "LICENSE").read_bytes()
-            assert not any(name.count("/") == 0 and "license" in name.lower() for name in archive.namelist())
-        print("PASS title font, licenses and preset module packaged")
+    runpy.run_path(str(root / "tests/test_package_mod.py"), run_name="__main__")
     lua = LuaRuntime(encoding=None)
     location = (root / "reframework" / "autorun").as_posix().encode()
     lua.globals().package.path = location + b"/?.lua;" + lua.globals().package.path

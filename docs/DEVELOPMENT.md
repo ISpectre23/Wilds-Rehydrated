@@ -1,0 +1,201 @@
+# Development
+
+## Project layout
+
+```text
+reframework/     Lua script, modules and title font
+natives/         Custom LUT folder instructions
+tests/           Test runner, Lua behavior suites and packager tests
+tools/           Packager and the reference LUT converter
+docs/            Development notes and logos
+modinfo.ini      Fluffy Mod Manager metadata
+dist/            Generated packages, ignored by Git
+archive/         Local research and historical files, ignored by Git
+```
+
+Keep the runtime folders in this layout: REFramework's `require` paths, the title font path and the custom LUT folder depend on it. Settings, presets and the LUT catalog aren't source files. The mod creates them in the game's `reframework/data/WildsRehydrated/` folder: `settings.json`, `presets.json`, `lut_catalog.json` and the `shared_presets/` folder.
+
+## How the script runs
+
+REFramework only runs Lua files placed directly in `autorun`. `WildsRehydrated.lua` is the only one there, and it loads the files in `autorun/WildsRehydrated/` with `require`, so keep that entry filename. A helper file that a newer version renamed stays on disk after an overwrite install, but nothing loads it. See REFramework's [script loader](https://github.com/praydog/REFramework/blob/master/src/mods/ScriptRunner.cpp#L1354-L1381).
+
+At startup, `WildsRehydrated.lua` loads the settings, the presets and the LUT catalog, loads the title font, and then creates the LUT adapter inside `pcall`. If the adapter can't be created, for example because a game type is missing, LUT replacement becomes unavailable, the menu says so and shows the error under Error details, and the menu, settings and presets keep working. Load new feature modules the same way. The effects live in the modules; the main script coordinates them and handles menu actions.
+
+The work is split between three callbacks:
+
+- **`re.on_frame`** runs file and resource work, in this order:
+  1. Process pending shared preset requests: an import, an export and a refresh of the shared preset list. An import reads its file before an export in the same frame can overwrite it.
+  2. Scan the custom LUT folder if a scan is pending: when LUT replacement turns on, on Refresh custom LUTs, when a preset loads with LUT replacement on and when the shared preset list refreshes.
+  3. Configure the LUT adapter after a settings change: check and load the LUTs the selection needs and release the ones it no longer uses.
+  4. Pass a Read active LUT request to the adapter, and rebuild the Diagnostics text only when its values change.
+  5. Rebuild the catalog view only when the catalog changed, write the settings if a delayed save is due and save the catalog, at most once per second, when it changed.
+- **`BeginRendering`** runs `lut.tick`, which applies and restores LUTs. It never reads files or loads resources.
+- **`re.on_draw_ui`** draws the menu. Menu actions change the settings in memory. Saving and deleting a preset write `presets.json` at once; other file and resource work is queued for the frame callback.
+
+Saving the configuration from REFramework processes pending preset requests, writes pending settings and saves the catalog.
+
+When scripts are reset, the LUT adapter restores the game's LUTs first. If that fails, LUT replacement is saved off and the log says to restart the game. Then pending presets, settings and the catalog are written, and the log says so if the settings still can't be saved. Keep this order when changing the lifecycle.
+
+## Modules
+
+| Module | What it does |
+| --- | --- |
+| `settings.lua` | Defaults, validation, LUT path and custom LUT rules, and presets. |
+| `preset_files.lua` | Shared preset filenames, validation, discovery and missing LUT checks. |
+| `persistence.lua` | Loading and saving data files, and delayed settings writes. |
+| `menu.lua` | Menu layout, theme, title font, view state and actions. |
+| `scene_protection.lua` | Detects the title screen and cutscenes. |
+| `lut.lua` | LUT replacement, resource ownership, restoration and Diagnostics reads. |
+| `lut_catalog.lua` | The game's original LUT paths, grouped for LUT overrides. |
+| `custom_luts.lua` | Finding custom LUT files and checking them. |
+| `interval.lua` | Time-based schedules, with a frame-count fallback when the clock is unavailable. |
+| `hooks.lua` | Registering hooks on first use and tracking whether they're active. |
+| `managed.lua` | Cached managed-object functions. |
+
+## Rules for changing game values
+
+These rules apply to every module that writes to the game. The tests enforce most of them, and REFramework's [best practices](https://refdocs.praydog.com/api/general/best-practices.html) explain why they matter.
+
+- **Own only what you change.** Record the original value before the first write and restore only values the mod wrote. If the game, or another mod, writes a newer value in the meantime, that value wins and stays.
+- **Check by reading back where the game can reject a value.** The LUT adapter reads each slot back after every write and restoration, and a write only counts once the slot holds what was written. There's one exception, described under LUT replacement: rewriting a replacement the adapter already verified over the same original.
+- **Retry failed restorations.** If a restoration fails, the LUT adapter stops and retries it every second until it succeeds. A restoration that fails during a script reset can't be retried, because the script's state is gone, so it's logged; if the value stays modified, restarting the game restores it.
+- **Off means idle.** A feature that's off, with nothing left to restore or read, does no work. While it's on, read the game's values on every update, because the game can change them at any time, and only write when a value differs from the target.
+- **Keep game objects only where needed, and check them.** The LUT adapter keeps the primary camera, its `via.render.LDRPostProcess` component, the component's color corrector and the original texture holders between frames. Before using them, it checks that the camera and component are still valid and that the component still returns the same corrector. Other caches only hold type metadata, values derived from settings and resources the mod created itself, such as a loaded custom LUT.
+- **Avoid per-frame garbage.** Tables, closures and strings created every frame are the main performance cost in active paths. Reuse handlers and pass current values as arguments.
+- **Scan on a schedule.** The camera's `LDRPostProcess` component is searched at most every 0.25 seconds until found, the HDR mode is read every 0.5 seconds while LUT replacement is on, and failed restorations retry every second. A Read active LUT request searches at once. The custom LUT folder is only scanned on demand.
+
+### Managed objects
+
+Pin holders and other owned REManagedObject values with `add_ref()`, and never call `release()` on them. Drop the Lua reference when finished, and REFramework releases it. Match each `REResource:add_ref()` with `release()`, including on failure.
+
+In the LUT adapter, that means:
+
+- an original holder read from a slot is pinned when its slot is recorded and dropped once the slot is restored or forgotten;
+- a replacement holder is pinned when it's created from its resource and dropped with it;
+- a resource from `sdk.create_resource` gets `add_ref()` when it loads and `release()` when the selection stops using it, when creating its holder fails and when the adapter stops.
+
+Calling `get_field`, `set_field` and similar functions as methods on each object makes REFramework look them up every time, which allocates. Use the versions cached in `managed.lua` and pass the object as the first argument. If a REFramework build doesn't expose one of them, `managed.lua` falls back to the per-object call for that function. They're for managed objects only, and `managed.lua` never caches scene objects, field values or resource pointers.
+
+To match an exact game type, compare the object's type definition with the stored one, as `scene_protection.lua` does with the game state. Use `is_a` only where derived types are allowed.
+
+## Hooks
+
+- Types, methods and fields are resolved when the LUT adapter is created, and game methods are called through bindings made once.
+- The LUT hook is a post-hook on `ace.PostEffect.cBaseColorCorrectController.applyToComponent(ace.PostEffect.cBaseColorCorrectParam)`. It registers through `hooks.lua` the first time LUT replacement turns on. It only marks the slots for a check; the writes happen in `lut.tick`.
+- A registration request isn't proof that a hook works. `hooks.lua` marks a hook active only once its callback has actually run. Registration completes after two frames, through a frame callback that removes itself with `CallbackNextAction.STOP` when REFramework supports it and stays idle otherwise. LUT replacement waits for it before its first write.
+- Options stay editable while hooks install. The menu shows installation errors, but no "waiting" notes.
+- Once registered, a hook stays registered until scripts are reset; turning its option off doesn't remove it. Resetting scripts removes the Lua callbacks, but REFramework can keep the native detour until the game restarts.
+- When a pre-hook passes state to its post-hook, that state lives in REFramework's [thread hook storage](https://refdocs.praydog.com/api/thread.html), never in frame caches or shared pools, so nested calls get their own. The current hook has no pre-hook.
+
+## Title screen and cutscenes
+
+`scene_protection.lua` decides whether the game is in gameplay: `app.CameraManager` exists, `get_IsEventCamera()` returns false and `ace.GameFlowManagerBase.get_CurrentGameStateType()` returns exactly `app.GameStateType.cIngame`. It checks on every update while it's needed, so cuts and skips need no polling. A missing manager, an unknown state or a failed read counts as "not gameplay", so the paused setting stays paused instead of leaking into cutscenes.
+
+- **Disable LUT replacement on title screen and cutscenes** (off by default) gives the game back its own LUTs there. Back in gameplay, the replacement applies again at once.
+- If the detection can't be created, only this option becomes unavailable. While it's on, LUT replacement stays paused everywhere, and the option stays editable with a warning, so players can turn it off.
+
+## LUT replacement
+
+- The mod replaces the two base slots, ColorCube 0 and 1, of the primary camera's `via.render.LDRColorCorrect`, which it reaches through the camera's `LDRPostProcess` component. The game's blend weight between them stays as it is. Slot 2 is only read for Diagnostics.
+- It only writes while `LDRPostProcess` and its color grading are enabled. Otherwise, and whenever the camera or corrector changes, it restores what it wrote, as long as the old corrector still exists.
+- **Choices.** Global replacement sets one Replacement LUT, Neutral or a custom LUT, for every slot. With Use LUT overrides on, each of the game's LUT paths can have its own choice: Follow global, Vanilla (the game's own LUT), Neutral or a custom LUT. Settings store `vanilla`, `neutral` or `custom:<relative path>.tex`.
+- **Matching.** Each slot's choice comes from the path of the game's LUT in that slot, so an override follows that LUT across zones and slots. Paths are normalized to lowercase with forward slashes, without the `natives/stm/` prefix or the TEX version suffix.
+- **Neutral** is the game's CommonHDR LUT, loaded from its game path, so it doesn't need Enable Loose File Loader.
+- **Custom LUTs** are `.tex.241106027` files in `natives/STM/wilds_rehydrated/custom_lut/`, subfolders included. `custom_luts.lua` checks each selected file before the engine loads it: the header, the file length and the compressed block boundaries. It doesn't decode the data. A custom LUT that's missing, fails the check or fails to load is replaced by Neutral for those grades and listed under Unavailable LUTs, and the selection is kept. If Neutral can't load, LUT replacement reports an error.
+- **Loading.** LUTs load when the adapter is configured, during `re.on_frame`, and only the ones the selection uses. The engine keeps a loaded file, so replacing a custom LUT on disk takes effect after restarting the game.
+- **Identity.** The getters can return different holder objects for the same texture, so the adapter compares the native resource pointer stored in each holder, not the holder itself.
+- **Fast path.** When the game puts the same original back into a slot of the same corrector, the adapter rewrites the replacement it already verified there without reading it back. A new original, a new corrector and every restoration are still read back. Diagnostics count these rewrites as "Repeated writes/s".
+- **Restoration** puts the original back only while the slot still holds the mod's texture, and reads it back.
+- **Catalog.** While LUT replacement is on, every original path the adapter sees is added to the catalog, with the slots it appeared in. The catalog keeps up to 512 paths. Map paths are grouped by map and season, with the game's seasons named Plenty, Fallow and Inclemency; event paths go under Events, library paths under Shared and the rest under Other resources.
+- **Diagnostics.** Read active LUT reads the base slots, their blend weight, slot 2, its weight and the corrector's color cube element count, whether LUT replacement is on or not.
+- **HDR.** Custom LUTs are made for SDR. While a custom LUT is active in HDR, the menu shows a caution.
+
+## Settings
+
+### Validation
+
+- Startup, preset loads and shared preset imports validate the whole settings object. A menu edit validates its own key.
+- Collections that didn't change keep the same table, so code that compares them by identity, such as the LUT choice cache, sees no change.
+
+### Presets
+
+- There are five custom preset slots. A preset stores the whole settings object.
+- Preset names drop control characters and `#`, are trimmed, and are cut to 32 bytes without splitting a character. An empty name becomes "Custom preset".
+- Share presets exports a slot to `shared_presets/<name>.json`, with the format `WildsRehydrated.preset`, format version 1 and the mod version. Filenames avoid characters and names Windows doesn't allow.
+- Imports reject files from other formats and from newer format versions. The list shows up to 200 files, sorted without regard to case. For the selected file, it names the custom LUTs the preset uses that aren't installed.
+- Saving and deleting presets write `presets.json` in the menu action, and an import writes it on the next frame, not through the delayed settings write. If the write fails, the previous slots stay and the menu says so.
+
+### Writes
+
+- Settings are written 0.35 seconds after the last edit. The check runs every frame, even with the menu closed, but doesn't read the clock when nothing is pending.
+- Saving the configuration from REFramework and resetting scripts write anything pending at once.
+- A failed write stays pending and retries after one second. If the clock is unavailable, a frame count stands in for it.
+- This only groups writes; JSON writes still aren't atomic.
+
+See REFramework's [JSON API](https://refdocs.praydog.com/api/json.html) and [file access rules](https://refdocs.praydog.com/api/fs.html).
+
+## Menu
+
+- The menu pushes its theme when its tree opens and pops every style it pushed before leaving, so other scripts keep their look. The accent colors only apply when the ImGui color layout is known, because REFramework exposes no color enum and the indices moved in newer ImGui versions.
+- The title font loads once at startup from `reframework/fonts/WildsRehydrated/`. If it can't load, the title falls back to a larger size of the default font, then to the default font.
+- A section's drawing code only runs while it's expanded. Its header, and a warning that must stay visible while it's folded, are drawn either way. This is only about the menu: the features in that section keep running whether it's open or not.
+- The menu reuses its theme values, control functions and LUT choice lists instead of rebuilding them every frame.
+- Text sizes and wrapped layouts are cached separately for the title and the body, cleared when the window size or the font size changes, and capped at 2048 sizes and 512 layouts. Tooltips wrap at a fixed width. These caches only hold UI data.
+
+## Tests
+
+Use Python 3.10 or newer. The suite runs the Lua code in Lupa's Lua 5.4 runtime against a simulated REFramework, so it doesn't need the game or a game dump. It does need a valid Wilds TEX export from ReShade LUT Baker as a fixture, which the repository doesn't include.
+
+On Windows, from the repository root:
+
+```powershell
+python -m venv .venv
+.venv/Scripts/python.exe -m pip install -r requirements-dev.txt
+.venv/Scripts/python.exe tests/run_tests.py --fixture path/to/export.tex.241106027
+```
+
+Run it from the repository root, because the suites open source files by relative path. `--fixture` can be repeated. If Lupa is installed somewhere else, point to it (the mod itself doesn't need this):
+
+```powershell
+python tests/run_tests.py --deps path/to/python-dependencies --fixture path/to/export.tex.241106027
+```
+
+What the tests cover:
+
+- `test_package_mod.py` runs first and checks the packager with a simulated `luac`, so it doesn't need one installed.
+- The runner then checks each fixture with `custom_luts.check` and compiles every Lua file.
+- The Lua suites cover the LUT adapter and the entry script's startup, preset actions and saves (`test_mechanism.lua`), the menu, saved data and delayed writes, shared preset files and settings validation.
+
+The tests run against a simulated host. They don't measure frame rate and don't prove what the game's renderer does.
+
+## Packaging
+
+The packager builds one ZIP per release, and that same ZIP goes to Nexus Mods and GitHub Releases:
+
+```powershell
+python tools/package_mod.py
+```
+
+It reads the version from `WildsRehydrated.lua`, which must match the one in `modinfo.ini`, and writes `dist/WildsRehydrated-v<version>.zip`. The Lua files are compiled to Lua 5.4 bytecode and keep their names, relative source paths and line numbers, so errors in the REFramework log still point to the right file and line.
+
+Compiling needs a Lua 5.4 `luac` with 4-byte instructions, 64-bit integers and double-precision floats. The builds use Lua 5.4.3, the same as Rise Rehydrated's, and REFramework loads them in Wilds. Pass it with `--luac`, set `LUAC`, put it in `.local/lua54/` or on PATH.
+
+Previews ship the Lua source instead:
+
+```powershell
+python tools/package_mod.py --preview
+```
+
+The version must contain `-preview.`. The ZIP goes to `dist/previews/<base version>/`, and only the copy of `modinfo.ini` inside it gets the preview name and version. The one in the repository stays as it is.
+
+Both builds contain exactly the same files: the Lua script and its modules, the custom LUT folder's README, the title font and its license, `modinfo.ini` and the license, as `reframework/autorun/WildsRehydrated/LICENSE.txt`. Documentation (`README.md` and `docs/`), tests, tools, `archive/` and your own custom LUTs never go in.
+
+Before anything reaches `dist/`, the packager checks that every Lua module is on its list, that no compiled file contains a local path, that every compiled file loads, and that every file in the ZIP matches the staged copy. If a check fails, nothing is written and existing ZIPs stay untouched. A successful build replaces a ZIP with the same name, so don't rebuild a version that's already published or approved.
+
+## Reference LUT converter
+
+`tools/wilds_lut/` turns a baked ReShade CUBE into the 33 x 33 x 33 RGBA16F payload of a Wilds LUT. It doesn't write the TEX file: ReShade LUT Baker ships the same `wilds_lut.cpp` and wraps the payload in its own TEX writer, so report any change to it. It builds with CMake as a static library, plus the `wilds_lut_cli` test driver unless `WILDS_LUT_BUILD_CLI` is off.
+
+## REFramework references
+
+Before changing anything that touches the game, read REFramework's [performance and hook guidance](https://refdocs.praydog.com/api/general/best-practices.html), [resource ownership API](https://refdocs.praydog.com/api/types/REResource.html) and [thread hook storage](https://refdocs.praydog.com/api/thread.html). Keep the existing cached lookups, bounded work, idle paths and restoration behavior unless there's evidence for changing them.

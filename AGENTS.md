@@ -2,9 +2,13 @@
 
 Instructions for AI coding agents working in this repository. People are welcome to read it too.
 
-Wilds Rehydrated is a REFramework Lua mod for Monster Hunter Wilds. It replaces the ReShade preset of the same name with a native mod that changes the game's own visuals at runtime, and it's built on Rise Rehydrated, the same author's mod for Monster Hunter Rise, adapted to Wilds. It's in preview. For now it replaces the game's color grading with custom 3D LUTs. The maintainer directs the work and reviews every change from the files themselves, so report exactly what you did.
+Wilds Rehydrated is a REFramework Lua mod for Monster Hunter Wilds. It replaces the ReShade preset of the same name with a native mod that changes the game's own visuals at runtime, and it's built on Rise Rehydrated, the same author's mod for Monster Hunter Rise, adapted to Wilds. It's in preview. For now it replaces the game's color grading with custom 3D LUTs and has custom presets you can share. The maintainer directs the work and reviews every change from the files themselves, so report exactly what you did.
 
-Your task brief comes first. Briefs are in `archive/handoffs/` and earlier results in `archive/analysis/`. Read the ones your brief points to.
+Your task brief comes first. Briefs are in `archive/handoffs/` and earlier results in `archive/analysis/`. Read the ones your brief points to. Then read:
+
+- `README.md`: what the mod does.
+- `docs/DEVELOPMENT.md`: how the script runs and the rules for changing game values. Those rules are binding. Read it before you touch runtime code.
+- [REFramework's documentation](https://refdocs.praydog.com/): the API the mod is built on. See the section below.
 
 ## Ground rules
 
@@ -36,6 +40,7 @@ Your task brief comes first. Briefs are in `archive/handoffs/` and earlier resul
 - Wilds' engine isn't Rise's. When you port code from Rise Rehydrated, verify in Wilds the game behavior it relies on, and adapt only what differs.
 - Check types, methods and fields in the game's IL2CPP dump (`archive/DumpWilds/`) or REFramework's Object Explorer.
 - Before you write to something new, watch it with read-only probes in game: who writes it, how often and when.
+- Don't hook the engine's native setters, such as those of `via.render.ToneMapping`, to count calls: a probe that did was followed by invalid exposure values, and the cause wasn't confirmed. Hook the game's own controller methods instead, such as the post-effect controllers' `applyToComponent`.
 - Never write to the game's memory from outside or work around its protections. Everything goes through REFramework's API, as the mod does.
 - Other mods in `archive/reference_mods/` are for research only. Study how they reach the engine, but don't copy their code or files, and check their license before borrowing a distinctive idea. If a feature uses another mod's values or data, say so in your report so it can be credited.
 
@@ -51,18 +56,20 @@ Always check REFramework's documentation (https://refdocs.praydog.com) before yo
 ## Runtime code
 
 - The mod runs on REFramework's Lua 5.4. Only `reframework/autorun/WildsRehydrated.lua` sits directly in `autorun`. The modules live in `autorun/WildsRehydrated/` and load with `require`.
+- Create a new feature module inside `pcall`, as `WildsRehydrated.lua` does with `lut.lua`, so a missing game type only makes that feature unavailable. Shared helpers such as `managed.lua`, `hooks.lua` and `interval.lua` load with a plain `require`. Add every new runtime file to the list in `tools/package_mod.py` (the build fails if a Lua module is missing from it), and add new files other than Lua modules, such as a font, to the expected set in `tests/test_package_mod.py`.
 - Keep these names: `reframework/autorun/WildsRehydrated.lua`, `reframework/autorun/WildsRehydrated/custom_luts.lua` and the custom LUT folder `natives/STM/wilds_rehydrated/custom_lut`. [ReShade LUT Baker](https://github.com/ISpectre23/ReShade-LUT-Baker) finds the mod by them, and its guides send users there. If a task needs to rename one, stop and say so.
-- Rules for changing game values:
+- Rules for changing game values (details in `docs/DEVELOPMENT.md`):
   - own only what you change, and let newer values from the game win;
-  - read the value back after writing wherever the game can reject or overwrite it, and restore only while the game still holds the mod's value. The LUT adapter has one approved exception: when the game puts the same original back into a slot of the same corrector, it rewrites the replacement it already verified there without reading it back. Keep that fast path. A new original, a new corrector and every restoration are still read back;
-  - never drop a failed restoration: keep what you need to retry it, and retry it while the script runs, from a queue, on the next scan or when the option changes. One that fails during a script reset can't be retried, because the script's state is gone. Report it, so the log says to restart the game if the value stays modified;
+  - read the value back after writing wherever the game can reject or overwrite it, and restore only while the game still holds the mod's value. The LUT adapter's fast path is the one approved exception; keep it as `docs/DEVELOPMENT.md` describes it;
+  - never drop a failed restoration: keep what you need to retry it, and retry it while the script runs, from a queue, on the next scan or when the option changes;
   - when a feature is off and nothing is pending, do no work;
   - read game values fresh on every update, and check that a game object kept between frames is still the same one before using it.
-- Choosing Vanilla, turning an option off and resetting scripts all give the game back its own values. Resetting scripts restores the game's LUTs before the script unloads but keeps the selected LUT, so it applies again after the reload. If that restoration fails, the selection is saved as Vanilla and the log says to restart the game.
+- Turning an option off, turning off **Enable mod** and resetting scripts all give the game back its own values. Resetting scripts keeps the LUT selection, so it applies again after the reload. A restoration that fails during a script reset can't be retried, because the script's state is gone. Log the failure; if the value stays modified, restarting the game restores it. A failed LUT restoration also saves LUT replacement off.
 - If a type, method or field is missing, only the features that need it become unavailable, and the menu hides them or says so. The rest keeps working.
-- Pin game holders and other managed objects you keep with `add_ref()`, and never call `release()` on them: drop the Lua reference when you're done, and REFramework releases it. Match each `REResource:add_ref()` with `release()`, including on failure.
-- Register hooks through `hooks.lua`. A hook only counts as active once its effect has run. When a pre-hook passes state to its post-hook, keep it in REFramework's thread hook storage, so nested calls get their own.
-- Saved settings and the LUT catalog load once at startup. Finding, checking and loading LUT files happen on demand in the `re.on_frame` callback, never in the `BeginRendering` callback where `lut.tick` runs, or while the menu draws.
+- If the game state can't be read, fail closed: settings that pause on the title screen and in cutscenes stay paused.
+- A new feature that can stay off registers its hooks through `hooks.lua` the first time it's needed, and a hook only counts as active once its effect has run. When a pre-hook passes state to its post-hook, keep it in REFramework's thread hook storage, so nested calls get their own.
+- Saved settings, presets and the LUT catalog load once at startup. Read files and load resources on demand in the `re.on_frame` callback, never in the `BeginRendering` callback where `lut.tick` runs, or while the menu draws.
+- Log errors through `fail` in `WildsRehydrated.lua`. It only logs the first failure for each operation key, so give each operation its own key. Put the message in the view or the module's status too, so the menu shows it.
 - Match the surrounding code style.
 
 ## Performance
@@ -85,17 +92,18 @@ These decisions are settled. Don't change them unless you're asked to.
 
 - Custom LUTs are Wilds TEX files: `.tex.241106027`, 33 × 33 × 33, RGBA16F, GDeflate. Before the engine loads the selected file, `custom_luts.lua` checks its container: the header, the file length and the compressed block boundaries. It doesn't decode the data or check the colors; the engine decodes it.
 - ReShade LUT Baker exports them. It's the maintainer's own project, in its own repository, so don't change it from here.
-- A custom LUT replaces the two base slots, 0 and 1, and keeps the game's blend weight between them.
+- LUT replacement works on the two base slots, 0 and 1, and keeps the game's blend weight between them. Global replacement sets one Replacement LUT for every slot, and LUT overrides set one for each of the game's LUT paths: Follow global, Vanilla (the game's own LUT), Neutral or a custom LUT.
 - Slot 2 is the game's conditional layer, seen so far in cutscenes and events. For now the mod only reads it for Diagnostics and leaves its texture and weight to the game. Never put Neutral (CommonHDR) in slot 2, because its curve would apply twice. A future option that removes slot 2 sets its weight to 0 and gives the game's weight back afterwards.
-- The selected LUT applies everywhere by default, title screen and cutscenes included. Using the game's color grading there instead is opt-in.
+- The selected LUT applies everywhere by default, title screen and cutscenes included. Disable LUT replacement on title screen and cutscenes is opt-in.
 - Neutral is the game's CommonHDR LUT, the base every grade is made over. Grades are made in SDR with minimum brightness 0/20, maximum brightness 20/20 and middle brightness 10/20, the settings ReShade LUT Baker's guide asks of authors. The game's brightness sliders act after the LUT, so players can use any brightness in SDR. HDR hasn't been measured.
 - An intensity slider for the base slots and LUTs made for HDR are planned for later. Don't add them unless you're asked to.
 - `tools/wilds_lut/` is the reference converter. It turns a baked ReShade CUBE into the 33³ RGBA16F payload of a Wilds LUT; it doesn't write the TEX file. ReShade LUT Baker ships the same `wilds_lut.cpp` and wraps the payload in its own TEX writer. Don't change it unless the task asks, and report any change so Baker can follow.
 
-## Settings
+## Settings and presets
 
 - Defaults and validation live in `settings.lua`. Every new setting gets a default, validation and a test.
 - New settings start with the game's own behavior unless the task says otherwise.
+- A preset stores the whole settings object, so new settings go in presets too. Keeping one out of presets is the maintainer's call.
 - Don't write migration code for settings that only existed in preview builds. If a change affects settings from a public release, say so in your report.
 
 ## Comments and text
@@ -113,34 +121,35 @@ Menu text:
 - Before you add or rename an option, check whether the sibling mod, Rise Rehydrated, has the same one. If it does, use its exact label, such as LUT Manager, LUT replacement, Replacement LUT, Neutral or Refresh custom LUTs. ReShade LUT Baker's guides use these labels too.
 - "Vanilla" means the game's stock value. Use "Game value" where the game's own options change the value.
 - User documentation is written separately. Don't create or rewrite README, guides, changelogs or Nexus texts unless you're asked to. Report every label or behavior change so they can follow.
+- When a rule or the lifecycle changes, update `docs/DEVELOPMENT.md` in the same plain style.
 
 ## Menu design
 
-`menu.lua` draws the menu. For now it's one tree of plain ImGui controls. As the mod grows, it takes the menu design of [Rise Rehydrated](https://github.com/ISpectre23/Rise-Rehydrated), so the two mods look and behave the same. Apply the rules below to new menu work and to the controls your task changes. Leave the rest of the current menu as it is unless the task asks for it.
+`menu.lua` draws the menu. It's Rise Rehydrated's menu, ported with the sand palette of the Wilds logo in place of Rise's sakura and its own title font. Keep its look, and build new options from the helpers it already has. When an option needs something Rise's menu has and this one doesn't yet, port Rise's version instead of inventing another.
 
-- **Reference.** Rise Rehydrated's `menu.lua` is the model for structure, helpers, tooltips and status lines. When Wilds needs something Rise already has, such as its `toggle`, `hint`, `heading`, `subsection`, `caption`, `text`, `note`, `warning`, `caution` or `error_message` helpers, port the same behavior instead of inventing another.
-- **Sections.** Top-level sections are in Title Case and start collapsed. Put a new option in the section it belongs to. Adding, reordering or nesting sections is the maintainer's call. Diagnostics stays last and collapsed.
-- **Headings.** Group options under headings. Use subheadings only where a group needs nesting.
-- **Order inside a section.** What concerns the whole section comes first: its intro note, its master switch and its warnings. Then come the option groups under their headings, each with its own status lines right below the heading. An option that pauses others sits right below the option it affects, or at the top of the section when it covers all of it.
-- **Labels.** Follow Rise's patterns, in sentence case: "Custom <setting>" for a value the mod overrides, "Disable <effect>" to remove a game effect, "Use <mode>" for an alternative behavior, and "Enable <name>" only for master switches. Add a unit in parentheses where it helps, as in "Custom exposure (EV)". Buttons start with a verb, such as "Refresh custom LUTs" or "Read active LUT".
-- **Options.** A checkbox with its tooltip, and its controls indented below it only while it's on.
-- **Blocked options.** Grey out an option while another setting or the display mode blocks it. When the block is another option in the same section, such as its master switch, the blocking option's tooltip says what it governs, unless a label already makes it clear. Otherwise say why in a warning at the top of the section or group. An option that the game's state suspends stays editable, so players can set it up before it resumes, and a status line explains why it isn't active. Pausing on the title screen and in cutscenes doesn't grey anything out.
-- **Sliders and fields.** Sliders fill the width and have no label of their own: the checkbox above names them, or a caption goes over the field. Ranges come from `settings.lua`. Show the unit in the format, such as EV, deg or s. A value that multiplies the game's own value ends in "x" (1.00x keeps the game's value); a value the mod sets directly shows just the number.
-- **Tooltips.** Every option has one, with the option's label as its title. Start with a verb, such as Adjust, Set, Use or Suspend, and say what the option does and what it costs, one paragraph per idea. Give the range when it isn't obvious and what the ends do. Name other options by their exact label. A control with two values gets a tooltip on each. A requirement the mod can't check, such as Enable Loose File Loader, goes in a requirement line. A tooltip can say that the option needs a game setting, but warnings about the game's current settings, such as HDR being on, go in the section's status lines.
-- **Status lines.** Keep neutral status, warnings the player has to fix, cautions for requirements the mod can't check and errors apart, with error details folded under Error details. A warning that matters while its section is folded also shows under the folded header.
-- **Drawing text.** All text wraps to the window. `imgui.text` doesn't wrap, so don't use it for anything longer than a short line; port Rise's wrapping text helpers when the menu needs them. Don't draw separators of your own, and keep spacing like the surrounding code.
-- **Folded blocks.** Long or secondary content goes in a subsection that starts folded, like Diagnostics and Observed LUT paths.
-- **Text colors.** The menu has no color theme yet. When it gets one, use Rise Rehydrated's color meanings, never color as decoration:
+- **Sections.** The top-level sections are Presets, LUT Manager and Diagnostics, in that order, and they all start collapsed. Put a new option in the section it belongs to. Don't add, reorder or nest sections unless you're asked to. Diagnostics stays last.
+- **Headings.** Group options under `heading`. Use `subheading` only where a group needs nesting.
+- **Order inside a section.** What concerns the whole section comes first: its intro note, its master switch and its warnings. Then come the option groups under their headings, each with its own status lines right below the heading. An option that pauses others sits right below the option it affects, or at the top of the section when it covers all of it, like Disable LUT replacement on title screen and cutscenes.
+- **Labels.** Follow Rise's patterns, in sentence case: "Custom <setting>" for a value the mod overrides, "Disable <effect>" to remove a game effect, "Use <mode>" for an alternative behavior, and "Enable <name>" only for master switches, like Enable mod. Add a unit in parentheses where it helps, as in "Custom exposure (EV)". Buttons start with a verb, such as "Refresh custom LUTs" or "Read active LUT".
+- **Counts.** A section header shows "(N on)" when its count is above zero, counted in `active_counts`. An override counts when it's on, available and not blocked by another setting, as LUT replacement and Use LUT overrides do. Suspensions that depend on the game's state, like the cutscene pause, still count. Count a new override the same way as the others in its section.
+- **Options.** Build each option with `toggle`: a checkbox with its tooltip, and its controls indented below it only while it's on. Toggles grey out while **Enable mod** is off.
+- **Blocked options.** Grey out an option with `toggle`'s suspended argument while another setting or the display mode blocks it. When the block is another option in the same section, such as its master switch, the blocking option's tooltip says so, as LUT replacement's does, unless a label already makes it clear. Otherwise say why in a warning at the top of the section or group. An option that the game's state suspends stays editable, so players can set it up before it resumes, and a status line explains why it isn't active. The title-screen and cutscene pause doesn't grey anything out.
+- **Sliders and fields.** Sliders fill the width and have no label of their own: the checkbox above names them, or `caption` puts a label over the field. Ranges come from `settings.lua`. Show the unit in the format, such as EV, deg or s. A value that multiplies the game's own value ends in "x" (1.00x keeps the game's value); a value the mod sets directly shows just the number.
+- **Tooltips.** Every option has one. Use `hint`, with the option's label as its title. Start with a verb, such as Adjust, Set, Use or Suspend, and say what the option does and what it costs, one paragraph per idea. Give the range when it isn't obvious and what the ends do. Name other options by their exact label. A control with two values gets a tooltip on each. A requirement the mod can't check, such as Enable Loose File Loader, goes in the requirement line. A tooltip can say that the option needs a game setting, but warnings about the game's current settings, such as HDR being on, go in the section's status lines.
+- **Status lines.** `note` for neutral status, `warning` for something the player has to fix, `caution` for a requirement the mod can't check, and `error_message` for errors, with the details folded under Error details. A warning that matters while its section is folded also shows under the folded header.
+- **Drawing text.** Draw all text through `text`, `note`, `warning` or `caution`: they wrap to the window and cache their layout. Don't call `imgui.text` directly or draw separators of your own; headings draw their rule. Keep spacing like the surrounding code.
+- **Folded blocks.** Long or secondary content goes in a `subsection`, folded by default, like Error details, the Custom LUT library, the LUT override groups by map and Observed LUT paths.
+- **Text colors.** Use the colors in `menu.lua` for what they mean, never as decoration:
   - default: option labels, values and tooltip text;
-  - accent: the title, headings, tooltip titles, confirmation notices, and whatever applies right now, such as the active LUT;
-  - gray: notes, captions, column labels and secondary details that apply;
-  - dim gray: subheadings and details that don't apply right now, such as an option that's off;
+  - accent (`accent`, sand): the title, headings, tooltip titles, confirmation notices, and whatever applies right now, such as the active LUT;
+  - gray (`muted`): notes, captions and column labels, the tagline, and secondary details that apply;
+  - dim gray (`faint`): subheadings, the version line, and details that don't apply right now, such as an option that's off;
   - red: warnings and failure notices;
   - amber: requirements the mod can't check;
   - disabled controls: greyed out by ImGui, never colored by hand.
-- **Narrow windows.** The layout must still work when the REFramework window is narrow: long text wraps, rows of buttons fall back to one per line and columns to a caption above each field.
-- **Unavailable features.** Hide their controls and show a note. A switch that other options depend on stays visible instead, greyed out, with a warning that says why. An unavailable option that's on and keeps something else from working stays editable, so players can turn it off, with a warning that says so. Don't show "waiting" notes while hooks install.
-- **Colors and fonts.** Pop every style you push before leaving the menu, so other scripts keep their look. Don't add colors, fonts or images unless you're asked to.
+- **Narrow windows.** The layout has to work in a narrow window too: rows of buttons fall back to one per line and columns to a caption above each field, as the presets do.
+- **Unavailable features.** Hide their controls and show a note. A switch that other options depend on stays visible instead, greyed out, with a warning that says why, as LUT replacement does. An unavailable option that's on and keeps something else from working stays editable, so players can turn it off, with a warning that says so, as Disable LUT replacement on title screen and cutscenes does when the detection is unavailable. Don't show "waiting" notes while hooks install.
+- **Colors and fonts.** Use the colors and spacing already defined in `menu.lua`, and pop every style you push before leaving the menu, so other scripts keep their look. Don't add colors, fonts or images unless you're asked to, and don't change the title, the tagline or the version line.
 - **Existing layout and text.** Moving, renaming or regrouping options, and rewording existing labels, tooltips and notes, is the maintainer's call. Propose it in your report instead.
 
 ## Scope
@@ -162,8 +171,9 @@ Menu text:
 - Use Python 3.10 or newer and install `requirements-dev.txt`. From the repository root, run `python tests/run_tests.py --fixture <file>`, where `<file>` is a valid Wilds TEX export. `--fixture` can be repeated. If Lupa is installed elsewhere, point to it with `--deps`. The suite must pass before you hand work back.
 - Add or update tests for every behavior change, and check that each new test fails when you break the behavior it covers.
 - The suite runs against a simulated REFramework, so it can't prove what the game does. List what still needs an in-game check, and never report in-game results you didn't see.
-- Previews: give the build the next preview number in `modinfo.ini` (`x.y.z-preview.N`), create your `archive/analysis/<topic>_<yyyymmdd>/` folder and run `python tools/package_mod.py <zip>` with a new ZIP path inside it. The packager doesn't create folders and overwrites an existing file. It packs `modinfo.ini`, the entry script, every module, the title font, the custom LUT README and the repository `LICENSE` as `reframework/autorun/WildsRehydrated/LICENSE.txt`, checks the ZIP against the source and prints its SHA-256. Never put a ZIP in a tracked folder, and don't rebuild a version that's published or approved.
-- Release builds, once they exist, are plain Lua bytecode that keeps line numbers. Don't add obfuscation, minification or stripping.
+- Previews: give the build the next preview number in `VERSION` in `WildsRehydrated.lua` (`x.y.z-preview.N`) and run `python tools/package_mod.py --preview`. Until the first release, `modinfo.ini` carries the same version; after it, `modinfo.ini` stays at the last release. Its name stays "Wilds Rehydrated": only the copy inside the preview ZIP gets the preview name and version.
+- Releases: `VERSION` and `modinfo.ini` match, and `python tools/package_mod.py` compiles with a Lua 5.4 `luac` (see Packaging in `docs/DEVELOPMENT.md`). A build overwrites a ZIP with the same name, so never rebuild a version that's published or approved.
+- Release builds are plain Lua bytecode that keeps line numbers. Don't add obfuscation, minification or stripping.
 
 ## Report
 

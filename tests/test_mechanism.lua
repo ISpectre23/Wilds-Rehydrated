@@ -462,20 +462,65 @@ check("all three season labels are assigned by folder", function()
     assert(rows[1].variant=="Fallow" and rows[2].variant=="Inclemency" and rows[3].variant=="Plenty")
 end)
 
+check("activating either switch or loading a preset scans a dormant library", function()
+    local menu=require("WildsRehydrated/menu")
+    local original=menu.draw
+    for _,key in ipairs({"lut_enabled","enabled","slot"}) do
+        local frame,draw,reset,actions,cfg,view
+        local scans=0
+        local saved={enabled=key~="enabled",lut_enabled=key=="enabled"}
+        json.load_file=function(path)
+            if path=="WildsRehydrated/settings.json" then return saved end
+            if path=="WildsRehydrated/presets.json" then
+                return {["1"]={name="Custom",settings={lut_enabled=true,replacement_lut=entry.id}}}
+            end
+        end
+        fs.glob=function(_,where)
+            assert(where=="$natives")
+            scans=scans+1
+            return {"stm/wilds_rehydrated/custom_lut/test.tex.241106027"}
+        end
+        re.on_frame=function(fn) if not frame then frame=fn end end
+        re.on_draw_ui=function(fn) draw=fn end
+        re.on_script_reset=function(fn) reset=fn end
+        menu.draw=function(c,v,a) cfg,view,actions=c,v,a end
+        assert(load(AUTORUN))()
+        frame();draw()
+        assert(scans==0 and not view.scanned,key)
+        if key=="slot" then actions.load_slot(1) else actions.change(key,true) end
+        assert(cfg.enabled and cfg.lut_enabled and scans==0,key)
+        frame();frame()
+        assert(scans==1 and view.indexed[entry.id],key)
+        reset()
+    end
+    menu.draw=original
+end)
+
 check("live settings save, retry and preset actions", function()
     local now,frame,draw,reset,actions,cfg,view,logged=0
     local data={}
+    local save,slot_result,reads,writes=nil,true,0,0
+    local shared="WildsRehydrated/shared_presets/Mist.json"
+    local presets="WildsRehydrated/presets.json"
     local clock=os.clock
     os.clock=function() return now end
     local fail_save=true
     log.error=function(msg) logged=msg end
-    json.load_file=function(path) return data[path] end
+    json.load_file=function(path)
+        if path==shared then reads=reads+1 end
+        return data[path]
+    end
     json.dump_file=function(path,value)
         if fail_save and path:find("settings") then error("disk full") end
+        if path==presets then
+            writes=writes+1
+            if not slot_result then return slot_result end
+        end
         data[path]=value
         return true
     end
-    fs.glob=function() return {} end
+    fs.glob=function(_,where) return not where and data[shared] and {shared} or {} end
+    re.on_config_save=function(fn) save=fn end
     re.on_frame=function(fn) frame=fn end
     re.on_draw_ui=function(fn) draw=fn end
     re.on_script_reset=function(fn) reset=fn end
@@ -490,18 +535,39 @@ check("live settings save, retry and preset actions", function()
     fail_save=false
     now=1.5;frame()
     assert(not view.save_error and data["WildsRehydrated/settings.json"].replacement_lut==entry.id)
-    actions.save_slot(5," Mist ");assert(not data["WildsRehydrated/presets.json"]);frame();draw()
-    assert(view.slots[5] and view.slots[5].name=="Mist" and data["WildsRehydrated/presets.json"]["5"])
+    actions.save_slot(5," Mist ");draw()
+    assert(view.slots[5].name=="Mist" and data[presets]["5"].name=="Mist" and view.notice)
     actions.change("replacement_lut","neutral")
+    assert(not view.notice and not view.notice_error)
     actions.load_slot(5)
     assert(cfg.replacement_lut==entry.id)
     actions.export_slot(5);frame()
-    assert(data["WildsRehydrated/shared_presets/Mist.json"].settings.replacement_lut==entry.id)
-    actions.delete_slot(5);frame();draw()
-    assert(not view.slots[5])
+    assert(data[shared].settings.replacement_lut==entry.id)
+    assert(view.preset_files.ready and view.preset_files.files[1].file=="Mist.json")
+    slot_result=false
+    actions.delete_slot(5);draw()
+    assert(view.notice_error and view.slots[5] and data[presets]["5"])
+    slot_result=nil
+    actions.save_slot(5,"Bad");draw()
+    assert(view.notice_error and view.slots[5].name=="Mist" and data[presets]["5"].name=="Mist")
+    slot_result=true
+    actions.save_slot(4,"Rain")
+    actions.delete_slot(5);draw()
+    assert(not view.slots[5] and not data[presets]["5"] and data[presets]["4"].name=="Rain")
+    for _,index in ipairs({0,6,1.5,"1"}) do
+        local before_reads,before_writes=reads,writes
+        actions.import_file(index,"Mist.json");frame()
+        assert(reads==before_reads and writes==before_writes,index)
+    end
     actions.import_file(2,"Mist.json");frame();draw()
     assert(view.slots[2] and view.slots[2].name=="Mist")
-    reset()
+    for _,flush in ipairs({save,reset}) do
+        data[shared]=nil
+        actions.export_slot(2)
+        assert(not data[shared])
+        flush()
+        assert(data[shared] and data[shared].settings.replacement_lut==entry.id)
+    end
     menu.draw=original
     os.clock=clock
 end)

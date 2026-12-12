@@ -52,10 +52,10 @@ Create a Python environment, install `requirements-dev.txt` and run, from the re
 
 ```powershell
 python tests/run_tests.py --fixture <Wilds LUT>
-python tools/package_mod.py <ZIP path>
+python tools/package_mod.py
 ```
 
-The tests need at least one `.tex.241106027` LUT exported by ReShade LUT Baker; `--fixture` can be repeated. Local research and reference files live in `archive/`, which stays out of Git.
+The tests need at least one `.tex.241106027` LUT exported by ReShade LUT Baker; `--fixture` can be repeated. The packager compiles the Lua files with a Lua 5.4 `luac`; [DEVELOPMENT.md](docs/DEVELOPMENT.md) explains how to set it up, how to build previews, how the script runs and the rules the code follows. Builds go to `dist/`. Local research and reference files live in `archive/`. Both folders stay out of Git.
 
 ## How it's made
 
