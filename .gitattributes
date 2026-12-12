@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.png binary
+*.ttf binary
+*.tex.* binary
+# Preserve the user's metadata bytes without line-ending conversion.
+modinfo.ini -text

@@ -1,0 +1,35 @@
+# Local research and reference files
+/archive/
+
+# Development environments and generated output
+/.venv/
+/.local/
+/dist/
+__pycache__/
+*.py[cod]
+build/
+cmake-build-*/
+
+# Runtime saves, logs and crash dumps
+/reframework/data/
+*.log
+*.dmp
+
+# Personal custom LUTs; keep the installation instructions
+/natives/STM/wilds_rehydrated/custom_lut/*
+!/natives/STM/wilds_rehydrated/custom_lut/README.txt
+
+# Downloaded archives and compiled local binaries
+*.zip
+*.rar
+*.7z
+*.pak
+*.dll
+*.exe
+*.addon64
+
+# Editor and operating-system files
+/.vscode/
+/.idea/
+Thumbs.db
+.DS_Store
