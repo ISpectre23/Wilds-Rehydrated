@@ -94,9 +94,38 @@ local function boot(options)
         imgui.get_default_font_size=function() return 16 end
         imgui.push_font_size=function(size) assert(size>0);h.fonts[#h.fonts+1]=size;push("font") end
         imgui.pop_font_size=function() pop("font") end
-        imgui.get_cursor_screen_pos=function() return {x=100+h.cursor_x,y=200} end
+        imgui.get_cursor_screen_pos=function() h.origin={x=100+h.cursor_x,y=200};return h.origin end
         imgui.get_window_draw_list=function()
-            return {add_rect_filled_multi_color=function(_,a,b,c1,c2,c3,c4) h.rules[#h.rules+1]={a,b,c1,c2,c3,c4} end}
+            local list={add_rect_filled_multi_color=function(_,a,b,c1,c2,c3,c4) h.rules[#h.rules+1]={a,b,c1,c2,c3,c4} end}
+            if options.paths then
+                local points=0
+                function list:path_clear()
+                    h.widths_icon,h.points,h.caps={},{},{}
+                    h.icon_origin=h.origin
+                    points=0
+                end
+                function list:path_arc_to(center,r,a,b,n)
+                    assert(center.x and center.y and r>0 and b>a and b-a<2*math.pi and n>=24)
+                    assert(points==1)
+                    h.arc={center=center,radius=r,start=a,finish=b}
+                    h.arcs=(h.arcs or 0)+1
+                    points=n
+                end
+                function list:path_line_to(p)
+                    h.points[#h.points+1]=p
+                    points=points+1
+                end
+                function list:add_circle_filled(center,r,color,n)
+                    assert(color and n>=8)
+                    h.caps[#h.caps+1]={center=center,r=r}
+                end
+                function list:path_stroke(color,flags,width)
+                    assert(flags==0 and width>0 and color and (points>=24 or points==3))
+                    h.widths_icon[#h.widths_icon+1]=width
+                    h.strokes=(h.strokes or 0)+1;points=0
+                end
+            end
+            return list
         end
         imgui.set_cursor_pos=function(pos) assert(pos.x>=h.cursor_x,"columns move right");next_x=pos.x end
         imgui.small_button=function(label) h.small_buttons=(h.small_buttons or 0)+1;return imgui.button(label) end
@@ -166,7 +195,7 @@ test("theme and title are scoped and the root can remain closed",function()
     assert(#h.style_colors==15 and #h.style_vars==7 and #h.rules>=4)
     assert(h.font_loads[1].path=="WildsRehydrated/WildsRehydratedTitle.ttf" and h.font_pushes[1]==26)
     assert(h.colors["Wilds Rehydrated"]==ACCENT and h.colors["GLOBAL REPLACEMENT"]==ACCENT)
-    assert(table.concat(h.headers,",")=="presets,color,diagnostics")
+    assert(table.concat(h.headers,",")=="presets,color,image,atmosphere,visibility,advanced,diagnostics")
     assert(h.defaults.presets==false and h.defaults.color==false and h.defaults.diagnostics==false)
     h=boot({closed=true,full_api=true})
     h.draw()
@@ -225,4 +254,143 @@ test("failed settings saves have a separate warning",function()
     h.view.save_error=true
     h.draw()
     assert(h.colors["Could not save settings; retrying."]==RED and not h.labels["Error details"])
+end)
+
+test("image and atmosphere capabilities, suspension and counts",function()
+    local h=boot()
+    h.view.caps={contrast=true,exposure=true,tonemapping=true,lens_distortion=true,
+        blurred_luminance=true,bloom_threshold=true,bloom_intensity=true,gamma=true,brightness=true,fog=true}
+    h.view.hdr="HDR";h.view.bloom_on=false
+    h.cfg.custom_brightness=true;h.cfg.custom_gamma=true;h.cfg.custom_bloom_intensity=true;h.cfg.custom_contrast=true
+    h.cfg.disable_lens_distortion=true;h.cfg.custom_local_exposure=true;h.cfg.local_exposure_method="legacy"
+    h.draw()
+    assert(h.titles.image=="Image  (3 on)" and h.titles.atmosphere=="Bloom & Fog")
+    assert(h.controls["Custom SDR gamma"].disabled and h.controls["Custom bloom intensity"].disabled)
+    assert(not h.controls["Custom height fog opacity"] and not h.controls["Disable FXAA"])
+    assert(h.controls["Disable lens distortion"] and h.controls["Custom local exposure"])
+    h.view.bloom_on=true;h.view.hdr="SDR";h.cfg.disable_tonemapping=true
+    h.draw()
+    assert(h.titles.advanced=="Experimental  (1 on)" and h.titles.atmosphere=="Bloom & Fog  (1 on)")
+    assert(h.controls["Custom contrast"].disabled and not h.controls["Custom exposure (EV)"].disabled)
+    local empty=boot()
+    empty.view.caps={}
+    empty.draw()
+    assert(not empty.controls["Custom contrast"] and not empty.controls["Disable lens distortion"])
+end)
+
+test("local methods and partial exposure capabilities",function()
+    for _,cap in ipairs({"local_exposure","local_detail","blurred_luminance"}) do
+        local h=boot()
+        h.view.caps={[cap]=true}
+        h.cfg.custom_local_exposure=true
+        h.cfg.local_exposure_method=cap=="local_exposure" and "off" or cap=="local_detail" and "blurred" or "legacy"
+        h.draw()
+        assert(h.labels.EXPOSURE and h.controls.Method and h.titles.image=="Image  (1 on)")
+        assert((h.controls["Local detail"]~=nil)==(cap=="local_detail"))
+    end
+    for _,index in ipairs({2,3}) do
+        local h=boot()
+        h.view.caps={local_detail=true,local_exposure=true,blurred_luminance=true}
+        h.cfg.custom_local_exposure=true;h.values.Method=index;h.draw()
+        assert(not h.controls["Local detail"] and h.cfg.local_exposure_method==({"blurred","legacy","off"})[index])
+    end
+end)
+test("slider resets use change and respect the game baseline",function()
+    local h=boot()
+    h.view.caps={fog_distance=true,fog_density=true,contrast=true,brightness=true}
+    h.view.hdr="SDR"
+    local c=h.cfg
+    c.custom_fog_distance=true;c.fog_distance=123;c.custom_fog_density=true;c.fog_density=.5
+    c.custom_contrast=true;c.custom_brightness=true;c.max_brightness=.4
+    local changed={}
+    h.actions.change=function(k,v) changed[k]=v;settings.change(c,k,v) end
+    h.actions.original=function(k) return ({fog_distance=42.25,min_brightness=.5,max_brightness=.9})[k] end
+    h.click["Reset##reset_fog_density"]=true;h.click["Reset##reset_fog_distance"]=true
+    h.draw()
+    assert(changed.fog_density==1 and changed.fog_distance==42.25 and c.custom_fog_distance)
+    assert(h.controls["Reset##reset_contrast"].disabled and h.controls["Reset##reset_min_brightness"].disabled)
+    c.fog_density=.99999;h.draw()
+    assert(h.controls["Reset##reset_fog_density"].disabled)
+    h.click["Reset##reset_max_brightness"]=true;h.draw();assert(c.max_brightness==.9)
+    h.click["Reset##reset_min_brightness"]=true;h.draw();assert(c.min_brightness==.5)
+end)
+test("volumetric controls are independent of height fog",function()
+    local h=boot()
+    h.view.caps={volumetric_near=true,volumetric_distance=true,volumetric_fog=true,volumetric_density=true,fog=true,fog_opacity=true}
+    h.cfg.disable_volumetric_fog=true;h.cfg.custom_volumetric_density=true
+    h.draw()
+    assert(h.controls["Custom volumetric fog start distance"].disabled)
+    assert(h.controls["Custom volumetric fog draw distance"].disabled)
+    assert(h.controls["Custom volumetric fog density"].disabled and not h.controls["Custom height fog opacity"].disabled)
+    assert(h.titles.atmosphere=="Bloom & Fog  (1 on)" and not h.controls["Exposure mode"])
+end)
+
+test("fog resets ignore local game values outside the global slider ranges",function()
+    local h=boot()
+    h.view.caps={fog_distance=true,volumetric_near=true}
+    h.cfg.custom_fog_distance=true;h.cfg.custom_volumetric_near=true
+    h.cfg.fog_distance=123;h.cfg.volumetric_near=12
+    h.actions.original=function(k) return ({fog_distance=-1000,volumetric_near=-30})[k] end
+    h.draw()
+    assert(h.controls["Reset##reset_fog_distance"].disabled and h.ranges["Fog start distance"][1]==0)
+    assert(h.controls["Reset##reset_volumetric_near"].disabled and h.ranges["Near fade"][1]==-10)
+    assert(h.cfg.fog_distance==123 and h.cfg.volumetric_near==12)
+end)
+
+test("visibility counts supported families and scopes the hunter filter",function()
+    local h=boot()
+    h.view.caps={hair=true,hunter=true,hunter_self=true,monster=true,gather_glow=true}
+    h.cfg.disable_gathering_glow=true
+    h.cfg.disable_hunter_fade=true;h.cfg.disable_hair_dithering=true;h.cfg.disable_npc_fade=true
+    h.draw()
+    assert(h.controls["Disable gathering glow"] and h.titles.visibility=="Visibility & Glow  (3 on)" and h.defaults.visibility==false)
+    assert(h.controls["Apply only to your hunter"] and not h.controls["Disable NPC fade"])
+    assert(not h.controls["Disable shadow cascade dithering"] and h.controls["Disable monster fade"])
+    h=boot();h.view.caps={hunter=true};h.draw()
+    assert(not h.controls["Apply only to your hunter"])
+end)
+
+test("monster fade warns only for the missing part",function()
+    for _,small in ipairs({true,false}) do
+        local h=boot()
+        h.view.caps={monster=true,small_monster=small,collision=not small}
+        h.draw()
+        assert(h.controls["Disable monster fade"])
+        assert((not not h.labels["Small monster fade control is unavailable."])==not small)
+        assert((not not h.labels["Camera collision fade control is unavailable."])==small)
+    end
+end)
+
+test("reset keeps the gap on the left and the arrowhead symmetric at different scales",function()
+    local function close(a,b) return math.abs(a-b)<.001 end
+    for _,font_scale in ipairs({1,26/14,2.5}) do
+        local h=boot({full_api=true,paths=true,font_scale=font_scale})
+        h.view.caps={local_detail=true}
+        h.cfg.custom_local_exposure=true
+        h.cfg.local_detail=2
+        h.click["reset_local_detail"]=true
+        h.draw()
+        assert(h.arcs==1 and h.strokes==2 and h.cfg.local_detail==1.5)
+        local size=h.button_rows["##reset_local_detail"].size
+        assert(size[1]==size[2] and close(size[1],14*font_scale+10))
+        local scale=size[1]/36
+        local arc=h.arc
+        local function check(p,x,y)
+            assert(close((p.x-h.icon_origin.x)/scale,x) and close((p.y-h.icon_origin.y)/scale,y))
+        end
+        check(arc.center,18.2,18.42)
+        assert(close(arc.radius/scale,8.35) and close(math.deg(arc.start),233))
+        assert(close(math.deg(arc.finish-arc.start),285))
+        assert(close(h.widths_icon[1]/scale,2.2) and close(h.widths_icon[2]/scale,2.4))
+        assert(#h.points==4 and h.points[1]==h.points[3])
+        check(h.points[1],9.70078,14.36929)
+        check(h.points[2],10.24991,10.46203)
+        check(h.points[4],13.60804,14.91842)
+        assert(#h.caps==3)
+        check(h.caps[1].center,10.45802,21.54796)
+        assert(close(h.caps[1].r/scale,1.1))
+        for _,i in ipairs({2,3}) do
+            assert(h.caps[i].center==h.points[2*i-2] and close(h.caps[i].r/scale,1.2))
+        end
+    end
 end)

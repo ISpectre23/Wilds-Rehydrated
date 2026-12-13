@@ -31,13 +31,61 @@ function M.lut_replacement(id)
     end
 end
 
-local defaults = {enabled=true, lut_enabled=false, use_lut_overrides=false, pause_lut_in_events=false}
-M.ranges = {}
+local defaults = {enabled=true, lut_enabled=false, use_lut_overrides=false, pause_lut_in_events=false,
+    custom_contrast=false,contrast=0.3,custom_ev=false,ev=0,
+    preserve_cinematic_exposure=true,custom_local_exposure=false,local_exposure_method="blurred",
+    local_detail=1.5,disable_lens_distortion=false,disable_fxaa=false,
+    custom_gamma=false,gamma=1,custom_brightness=false,min_brightness=0,max_brightness=1,
+    custom_bloom_intensity=false,bloom_intensity=1,custom_bloom_threshold=false,bloom_threshold=10,
+    disable_volumetric_fog=false,custom_volumetric_density=false,volumetric_density=1,
+    custom_volumetric_light=false,volumetric_light=1,custom_volumetric_near=false,volumetric_near=-10,
+    custom_volumetric_distance=false,volumetric_distance=1,
+    disable_fog=false,custom_fog_density=false,fog_density=1,custom_fog_opacity=false,fog_opacity=0,
+    custom_fog_distance=false,fog_distance=45.86,disable_tonemapping=false,
+}
+M.proximity_controls={
+    {key="disable_scenery_fade",cap="scenery",label="Disable scenery fade",
+        description="Keep scenery fully visible when the camera gets close. Nearby rocks can block your view."},
+    {key="disable_hunter_fade",cap="hunter",label="Disable hunter fade",
+        description="Keep hunters and quest followers visible when the camera gets close. The game can still hide them during actions and events."},
+    {key="disable_buddy_fade",cap="buddy",label="Disable buddy fade",
+        description="Keep Palicos and Seikrets visible when the camera gets close. The game can still hide them during actions and events."},
+    {key="disable_npc_fade",cap="npc",label="Disable NPC fade",
+        description="Keep village characters (NPCs) visible when the camera gets close. The game still hides them at a distance and during events."},
+    {key="disable_monster_fade",cap="monster",label="Disable monster fade",
+        description="Keep monsters visible near the camera. They can block your view."},
+}
+M.dither_controls={
+    {key="disable_hair_dithering",cap="hair",label="Disable hair dithering",
+        description="Remove the shifting dot pattern on hair, eyebrows and eyelashes. Hair tips look sharper but more solid and less natural."},
+    {key="disable_fur_dithering",cap="coat",label="Disable fur and feather dithering",
+        description="Remove the shifting dot pattern on fur and feathers. Tips look sharper but less soft and natural."},
+    {key="disable_shadow_cascade_dithering",cap="shadow",label="Disable shadow cascade dithering",
+        description="Remove the blended band between levels of shadow detail. Shadows look sharper, but the switch between levels is easier to spot as you move."},
+}
+defaults.disable_gathering_glow=false
+defaults.hunter_fade_self_only=false
+for _,control in ipairs(M.proximity_controls) do defaults[control.key]=false end
+for _,control in ipairs(M.dither_controls) do defaults[control.key]=false end
+M.ranges = {
+    contrast={0.1,0.8},ev={-5,5},local_detail={0,3},gamma={0.1,4.999},
+    min_brightness={-0.999,0.999},max_brightness={0.01,4.999},
+    bloom_intensity={0,2},bloom_threshold={0,20},
+    volumetric_density={0,2},volumetric_light={0,2},volumetric_near={-10,150},volumetric_distance={0.1,1},
+    fog_density={0,2},fog_opacity={0,1},fog_distance={0,10000},
+}
+local function constrain_pairs(out)
+    if out.min_brightness>out.max_brightness-0.001 then out.min_brightness,out.max_brightness=0,1 end
+end
 function M.finite(value)
     return type(value)=="number" and value==value and math.abs(value)<math.huge
 end
 local function clean_scalar(key,value)
     local default=defaults[key]
+    if key=="local_exposure_method" then
+        if value=="legacy" or value=="off" then return value end
+        return default
+    end
     if type(default)=="boolean" then
         if type(value)=="boolean" then return value end
         return default
@@ -79,10 +127,14 @@ function M.sanitize(input)
     input=type(input)=="table" and input or {}
     local out={}
     for key in pairs(defaults) do out[key]=clean_scalar(key,input[key]) end
+    constrain_pairs(out)
     for key,clean in pairs(collection_cleaners) do out[key]=clean(input[key]) end
     return out
 end
 function M.defaults() return M.sanitize(nil) end
+function M.builtin(name)
+    if name=="Vanilla" then return M.defaults() end
+end
 function M.apply(cfg,input)
     local clean=M.sanitize(input)
     for key,value in pairs(clean) do clean[key]=reuse_equal(cfg[key],value) end
@@ -97,8 +149,10 @@ function M.change(cfg,key,value)
     elseif defaults[key]~=nil then value=clean_scalar(key,value)
     else return false end
     local previous=cfg[key]
+    local low,high=cfg.min_brightness,cfg.max_brightness
     cfg[key]=value
-    return previous~=value
+    constrain_pairs(cfg)
+    return previous~=cfg[key] or low~=cfg.min_brightness or high~=cfg.max_brightness
 end
 
 function M.preset_snapshot(input)

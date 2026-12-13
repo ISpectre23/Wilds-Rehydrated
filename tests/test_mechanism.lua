@@ -561,6 +561,18 @@ check("live settings save, retry and preset actions", function()
     end
     actions.import_file(2,"Mist.json");frame();draw()
     assert(view.slots[2] and view.slots[2].name=="Mist")
+    actions.change("custom_local_exposure",true)
+    actions.change("local_exposure_method","legacy")
+    actions.change("custom_ev",true)
+    save()
+    data["WildsRehydrated/settings.json"]=nil
+    actions.apply_builtin("Vanilla");draw();save()
+    assert(view.notice=="Vanilla applied.")
+    for key,v in pairs(settings.defaults()) do
+        local stored=data["WildsRehydrated/settings.json"][key]
+        if type(v)=="table" then assert(not next(cfg[key]) and not next(stored))
+        else assert(cfg[key]==v and stored==v,key) end
+    end
     for _,flush in ipairs({save,reset}) do
         data[shared]=nil
         actions.export_slot(2)
@@ -570,4 +582,75 @@ check("live settings save, retry and preset actions", function()
     end
     menu.draw=original
     os.clock=clock
+end)
+
+check("LUT load and runtime errors log once without reconfiguring on image edits",function()
+    local key="WildsRehydrated/lut"
+    local prev,oldlog=package.loaded[key],log.error
+    local seen,frame,configured={},nil,0
+    log.error=function(msg) seen[msg]=(seen[msg] or 0)+1 end
+    re.on_frame=function(fn) frame=fn end
+    package.loaded[key]=function() error("missing adapter",0) end
+    assert(load(AUTORUN))()
+    assert(seen["[Wilds Rehydrated] Load LUT adapter: missing adapter"]==1)
+    local stub={writes=0,restores=0,configure=function() configured=configured+1 end}
+    package.loaded[key]=function() return stub end
+    local menu=require("WildsRehydrated/menu")
+    local previous,draw,actions=menu.draw
+    menu.draw=function(_,_,a) actions=a end
+    re.on_draw_ui=function(fn) draw=fn end
+    assert(load(AUTORUN))()
+    frame();draw()
+    local before=configured
+    actions.change("contrast",.51)
+    stub.error="invalid LUT";frame()
+    stub.error=nil;frame()
+    stub.error="invalid LUT";frame()
+    assert(configured==before and seen["[Wilds Rehydrated] LUT replacement: invalid LUT"]==1)
+    menu.draw,package.loaded[key],log.error=previous,prev,oldlog
+end)
+
+check("entry reset, brightness edits and independent error recovery",function()
+    local old,restored={},{}
+    local frame,draw,reset,view,actions,cfg
+    local prev=package.loaded["WildsRehydrated/lut"]
+    package.loaded["WildsRehydrated/lut"]=function()
+        return {tick=function() end,stop=function() return true end,configure=function() end}
+    end
+    for _,name in ipairs({"image","atmosphere","visibility","materials"}) do
+        local key="WildsRehydrated/"..name
+        old[key]=package.loaded[key]
+        package.loaded[key]=function(_,_,fail,_,recover)
+            return {tick=function() end,reset=function() restored[name]=true end,
+                refresh_status=function() end,report=fail,clear=recover}
+        end
+    end
+    local menu=require("WildsRehydrated/menu")
+    local original=menu.draw
+    menu.draw=function(c,v,a) cfg,view,actions=c,v,a end
+    re.on_pre_application_entry=function(_,fn) frame=fn end
+    re.on_draw_ui=function(fn) draw=fn end
+    re.on_script_reset=function(fn) reset=fn end
+    local bad=true
+    local key="WildsRehydrated/atmosphere"
+    local init=package.loaded[key]
+    package.loaded[key]=function(...)
+        local api=init(...)
+        api.tick=function() if bad then error("temporary") end end
+        return api
+    end
+    assert(load(AUTORUN))()
+    draw()
+    actions.change("max_brightness",.4)
+    actions.change("min_brightness",.7)
+    assert(cfg.min_brightness==0 and cfg.max_brightness==1)
+    frame();assert(view.effect_error:find("temporary"))
+    bad=false;frame();assert(not view.effect_error)
+    reset();assert(restored.image and restored.atmosphere and restored.visibility and restored.materials)
+    menu.draw=original
+    package.loaded["WildsRehydrated/lut"]=prev
+    for _,name in ipairs({"image","atmosphere","visibility","materials"}) do
+        local k="WildsRehydrated/"..name
+        package.loaded[k]=old[k]
+    end
 end)

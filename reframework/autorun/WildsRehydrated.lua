@@ -1,6 +1,6 @@
 -- Settings and persistence --------------------------------------------------
 local NAME = "Wilds Rehydrated"
-local VERSION = "6.0.0-preview.6"
+local VERSION = "6.0.0-preview.12"
 local settings = require("WildsRehydrated/settings")
 local preset_files = require("WildsRehydrated/preset_files")
 local persistence = require("WildsRehydrated/persistence")
@@ -9,7 +9,7 @@ menu.init_title_font()
 local custom = require("WildsRehydrated/custom_luts")
 local catalog = require("WildsRehydrated/lut_catalog")()
 local cfg = persistence.load("settings", settings.sanitize)
-local ready, lut = pcall(require("WildsRehydrated/lut"), catalog)
+local ready, lut = pcall(function() return require("WildsRehydrated/lut")(catalog) end)
 local view = {ready = ready, entries = {}, indexed = {}, history = "No LUT paths observed."}
 if ready then view.lut = lut else view.error = tostring(lut) end
 local refresh, configure, diagnose = cfg.enabled and cfg.lut_enabled, true, false
@@ -22,6 +22,57 @@ local function fail(key, err)
         reported[key] = true
         log.error("[" .. NAME .. "] " .. message)
     end
+end
+
+if not ready then fail("Load LUT adapter",view.error) end
+
+-- Image and atmosphere ------------------------------------------------------
+local effective=cfg
+local caps={}
+view.caps=caps
+local failures={}
+local function recovered(key)
+    if failures[key] then
+        failures[key]=nil
+        local remaining=next(failures)
+        view.effect_error=remaining and failures[remaining]
+    end
+end
+local function feature_error(key,err)
+    local message=tostring(err)
+    if failures[key]~=message then
+        failures[key]=message
+        view.effect_error=message
+        fail(key,err)
+    end
+end
+local function load_effect(name)
+    local ok,api=pcall(function()
+        return require("WildsRehydrated/"..name)(cfg,view,feature_error,effective,recovered)
+    end)
+    if not ok then
+        feature_error("Load "..name,api)
+        return {tick=function() end,reset=function() end,refresh_status=function() end}
+    end
+    for key,value in pairs(api.caps or api) do
+        if type(value)=="boolean" then caps[key]=value end
+    end
+    return api
+end
+local image=load_effect("image")
+local atmosphere=load_effect("atmosphere")
+local visibility=load_effect("visibility")
+local materials=load_effect("materials")
+local function run(key,fn)
+    local ok,err=pcall(fn)
+    if ok then recovered(key) else feature_error(key,err) end
+end
+local function render()
+    if ready then lut.tick() end
+    image.tick()
+    run("Atmosphere",atmosphere.tick)
+    run("Visibility",visibility.tick)
+    run("Materials",materials.tick)
 end
 
 local settings_save = persistence.deferred(function()
@@ -104,16 +155,34 @@ local function process_preset_files()
 end
 
 view.version, view.preset_files = VERSION, preset_view
-local function changed()
-    configure = true
+local function changed(key)
+    if not key or key=="enabled" or key=="lut_enabled" or key=="use_lut_overrides"
+        or key=="pause_lut_in_events" or key=="replacement_lut" or key=="lut_overrides" then
+        configure = true
+    end
     settings_save.mark()
     status.notice, status.notice_error = nil, false
 end
 
+function actions.apply_builtin(name)
+    local preset=settings.builtin(name)
+    if not preset then return end
+    settings.apply(cfg,preset)
+    changed()
+    status.notice=name.." applied."
+    status.notice_error=false
+end
+function actions.original(key)
+    local display=key=="gamma" or key=="min_brightness" or key=="max_brightness"
+    local read=(display and image or atmosphere).original
+    if not read then return end
+    local ok,value=pcall(read,key)
+    if ok then return value end
+end
 function actions.change(key,value)
     if not settings.change(cfg,key,value) then return end
     if (key=="enabled" or key=="lut_enabled") and cfg.enabled and cfg.lut_enabled then refresh=true end
-    changed()
+    changed(key)
 end
 function actions.refresh_custom_luts()
     refresh, configure = true, true
@@ -179,6 +248,7 @@ re.on_frame(function()
     if diagnose and ready then diagnose = false; lut.request_observation() end
     if ready and (lut.observation ~= last_observation or lut.writes ~= last_writes
         or lut.restores ~= last_restores or lut.error ~= last_error) then
+        if lut.error then fail("LUT replacement",lut.error) end
         if lut.observation ~= last_observation then
             local sample = lut.observation
             if sample then
@@ -211,7 +281,9 @@ local function save()
     catalog.save()
 end
 
-if ready then re.on_pre_application_entry("BeginRendering", lut.tick) end
+re.on_pre_application_entry("BeginRendering", render)
+function view.read_display() run("Read display mode",image.refresh_status) end
+function view.read_bloom() run("Read bloom",atmosphere.refresh_status) end
 re.on_draw_ui(function()
     view.slots = slots
     menu.draw(cfg, view, actions)
@@ -223,6 +295,10 @@ re.on_script_reset(function()
         settings_save.mark()
         log.error("[Wilds Rehydrated] Could not restore the game's LUTs. Restart the game.")
     end
+    run("Restore image",image.reset)
+    run("Restore atmosphere",atmosphere.reset)
+    run("Restore visibility",visibility.reset)
+    run("Restore materials",materials.reset)
     save()
     if settings_save.pending() then log.error("[Wilds Rehydrated] Could not save settings for script reload.") end
 end)

@@ -137,6 +137,8 @@ def check_archive_contents(source=SOURCE):
         assert sha256((ROOT / fonts / name).read_bytes()).hexdigest() == digest
     expected = {
         Path("modinfo.ini"), license_entry, entrypoint,
+        autorun / "WildsRehydrated/image.lua", autorun / "WildsRehydrated/atmosphere.lua",
+        autorun / "WildsRehydrated/visibility.lua", autorun / "WildsRehydrated/materials.lua",
         fonts / "WildsRehydratedTitle.ttf", fonts / "OFL.txt", luts / "custom_lut/README.txt",
         *(path.relative_to(ROOT) for path in (ROOT / autorun / "WildsRehydrated").glob("*.lua")),
     }
@@ -180,6 +182,18 @@ def check_archive_contents(source=SOURCE):
                  patch.dict(package.__globals__, compiler=lambda _: ("luac", "Lua 5.4.3"), run_luac=fake_luac), \
                  patch("pathlib.Path.home", return_value=Path("/fixture/home-dir")), \
                  patch("getpass.getuser", return_value="fixture_account"):
+                if not preview:
+                    config = root / "modinfo.ini"
+                    config.write_bytes(metadata.replace(b"6.0.0", b"6.0.1"))
+                    try:
+                        package()
+                    except AssertionError as error:
+                        assert str(error) == "modinfo.ini version must match the script"
+                    else:
+                        raise AssertionError("Mismatched release versions were accepted")
+                    assert not list(root.rglob("*.zip"))
+                    config.write_bytes(metadata)
+                    print("PASS package release: mismatched versions are rejected")
                 package()
             assert sorted(parsed) == ([] if preview else sorted(n.relative_to(autorun).as_posix() for n in expected if n.suffix == ".lua"))
             parsed.clear()

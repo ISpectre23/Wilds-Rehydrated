@@ -57,6 +57,8 @@ end
 -- Theme and layout helpers --------------------------------------------------
 -- ImGui colors store red in the low byte.
 local function abgr(r, g, b, a) return ((a or 255) << 24) | (b << 16) | (g << 8) | r end
+-- Draw-list paths need an explicit color. The Lua binding exposes no text color getter.
+local reset_ink = 0xFFE9E9E9
 local accent, muted, faint, red = abgr(217, 192, 157), abgr(183, 178, 171), abgr(137, 132, 125), 0xFF6666FF
 -- Requirements use amber because their status cannot be checked.
 local amber = abgr(242, 196, 92)
@@ -314,10 +316,42 @@ end
 local function active_counts(cfg, view)
     if not cfg.enabled then return {} end
     local luts = view.ready and cfg.lut_enabled
-    return {color=count(luts, luts and cfg.use_lut_overrides)}
+    local c=view.caps or {}
+    local tone=c.tonemapping and cfg.disable_tonemapping
+    local method=cfg.local_exposure_method
+    local exposure=method=="off" and c.local_exposure or method=="legacy" and c.blurred_luminance
+        or method=="blurred" and c.local_detail
+    local volume=c.volumetric_fog and cfg.disable_volumetric_fog
+    local fog=c.fog and cfg.disable_fog
+    local sdr=view.hdr=="SDR"
+    local visibility=count(c.gather_glow and cfg.disable_gathering_glow)
+    for _,list in ipairs({settings.proximity_controls,settings.dither_controls}) do
+        for _,v in ipairs(list) do
+            if c[v.cap] and cfg[v.key] and (v.cap~="hunter" or not cfg.hunter_fade_self_only or c.hunter_self) then
+                visibility=visibility+1
+            end
+        end
+    end
+    return {visibility=visibility,color=count(luts, luts and cfg.use_lut_overrides),
+        image=count(c.fxaa and cfg.disable_fxaa,c.contrast and cfg.custom_contrast and not tone,
+            c.exposure and cfg.custom_ev,exposure and cfg.custom_local_exposure,
+            c.lens_distortion and cfg.disable_lens_distortion,sdr and c.gamma and cfg.custom_gamma,
+            sdr and c.brightness and cfg.custom_brightness),
+        atmosphere=count(view.bloom_on and c.bloom_intensity and cfg.custom_bloom_intensity,
+            view.bloom_on and c.bloom_threshold and cfg.custom_bloom_threshold,fog,
+            volume,not volume and c.volumetric_density and cfg.custom_volumetric_density,
+            not volume and c.volumetric_light and cfg.custom_volumetric_light,
+            not volume and c.volumetric_distance and cfg.custom_volumetric_distance,
+            not volume and c.volumetric_near and cfg.custom_volumetric_near,
+            not fog and c.fog_density and cfg.custom_fog_density,not fog and c.fog_opacity and cfg.custom_fog_opacity,
+            not fog and c.fog_distance and cfg.custom_fog_distance),
+        advanced=count(tone)}
 end
 
 -- Controls retain the live configuration table, which changes in place.
+local reset_values={ev=0,local_detail=1.5,bloom_intensity=1,volumetric_light=1,volumetric_density=1,
+    volumetric_distance=1,fog_density=1}
+local display_keys={gamma=true,min_brightness=true,max_brightness=true}
 local control_cache
 local function controls_for(cfg,actions)
     if control_cache and control_cache.cfg==cfg and control_cache.actions==actions then return control_cache end
@@ -325,24 +359,78 @@ local function controls_for(cfg,actions)
         local changed, value = imgui.checkbox(label, cfg[key])
         if changed then actions.change(key, value) end
     end
-    local function slider(id, key, format)
-        local range = settings.ranges[key]
-        local lo, hi = range[1], range[2]
-        imgui.set_next_item_width(field_width())
-        local changed, value = imgui.slider_float("##" .. id, cfg[key], lo, hi, format or "%.3f")
-        if changed and settings.finite(value) then
-            actions.change(key, math.max(lo, math.min(hi, value)))
+    -- Rotate the whole arrow around its optically balanced center in a 36-unit square.
+    local rotation=math.rad(53)
+    local sine,cosine=math.sin(rotation),math.cos(rotation)
+    local start=math.pi+rotation
+    local finish=start+math.rad(285)
+    local radius,stem,wing=8.35,4.35,2.79
+    local tail_x,tail_y=radius*math.cos(finish),radius*math.sin(finish)
+    local function point(cx,cy,scale,x,y)
+        return Vector2f.new(cx+scale*(x*cosine-y*sine),cy+scale*(x*sine+y*cosine))
+    end
+    local function reset_icon(list,pos,size,disabled)
+        local color=disabled and faint or reset_ink
+        local scale=size/36
+        local cx,cy=pos.x+18.2*scale,pos.y+18.42*scale
+        local tip=point(cx,cy,scale,-radius,stem)
+        local left=point(cx,cy,scale,-radius-wing,stem-wing)
+        local right=point(cx,cy,scale,-radius+wing,stem-wing)
+
+        -- Join the stem to the arc in one stroke to avoid antialiasing seams.
+        list:path_clear()
+        list:path_line_to(tip)
+        list:path_arc_to(Vector2f.new(cx,cy),radius*scale,start,finish,32)
+        list:path_stroke(color,0,2.2*scale)
+        list:path_line_to(left)
+        list:path_line_to(tip)
+        list:path_line_to(right)
+        list:path_stroke(color,0,2.4*scale)
+
+        -- ImGui leaves the ends of open strokes flat.
+        if list.add_circle_filled then
+            list:add_circle_filled(Vector2f.new(cx+tail_x*scale,cy+tail_y*scale),1.1*scale,color,12)
+            list:add_circle_filled(left,1.2*scale,color,12)
+            list:add_circle_filled(right,1.2*scale,color,12)
         end
     end
-    local function color(id, key)
-        imgui.set_next_item_width(field_width())
-        local changed, value = imgui.color_edit3("##" .. id,
-            Vector3f.new(cfg[key .. "_red"], cfg[key .. "_green"], cfg[key .. "_blue"]), 0)
-        if changed and value and settings.finite(value.x) and settings.finite(value.y) and settings.finite(value.z) then
-            actions.change(key .. "_red", math.max(0, math.min(1, value.x)))
-            actions.change(key .. "_green", math.max(0, math.min(1, value.y)))
-            actions.change(key .. "_blue", math.max(0, math.min(1, value.z)))
+    local function slider(id, key, format, description)
+        local range=settings.ranges[key]
+        local lo,hi=range[1],range[2]
+        if key=="min_brightness" then hi=math.min(hi,cfg.max_brightness-.001) end
+        if key=="max_brightness" then lo=math.max(lo,cfg.min_brightness+.001) end
+        local size=text_size("M").y+2*PAD_Y
+        local list=imgui.get_window_draw_list and imgui.get_cursor_screen_pos and Vector2f and imgui.get_window_draw_list()
+        local icon=list and list.path_clear and list.path_arc_to and list.path_line_to and list.path_stroke
+        local width=icon and size or text_width("Reset")+2*PAD_X
+        local spacing=style_vars_available() and imgui.ImGuiStyleVar.ItemSpacing
+        if spacing then imgui.push_style_var(spacing,Vector2f.new(6,7)) end
+        format=format or "%.3f"
+        imgui.set_next_item_width(math.max(1,field_width()-width-(spacing and 6 or GAP)))
+        local changed,value=imgui.slider_float("##"..id,cfg[key],lo,hi,format)
+        if changed and settings.finite(value) then actions.change(key,math.max(lo,math.min(hi,value))) end
+        if description then hint(description,id) end
+        imgui.same_line()
+        local target=reset_values[key]
+        local message="Reset to vanilla: "
+        if target==nil then
+            target=actions.original and actions.original(key)
+            message=display_keys[key] and "Reset to the game's value: " or "Reset to the game's value here: "
         end
+        -- Do not reset the other endpoint to make an invalid interval fit.
+        local valid=settings.finite(target) and target>=lo and target<=hi
+        local label=valid and string.format(format,target)
+        local inactive=not valid or string.format(format,cfg[key])==label
+        local pos=icon and imgui.get_cursor_screen_pos()
+        imgui.begin_disabled(inactive)
+        local clicked=imgui.button((icon and "" or "Reset").."##reset_"..key,{width,size})
+        if icon then reset_icon(list,pos,size,inactive or not cfg.enabled) end
+        if not inactive then
+            if clicked then actions.change(key,target) end
+            if imgui.is_item_hovered() then hint(message..label) end
+        end
+        imgui.end_disabled()
+        if spacing then imgui.pop_style_var(1) end
     end
     local function toggle(label, key, description, controls, suspended)
         imgui.begin_disabled(not cfg.enabled or suspended == true)
@@ -355,7 +443,7 @@ local function controls_for(cfg,actions)
         imgui.end_disabled()
     end
 
-    control_cache={cfg=cfg,actions=actions,checkbox=checkbox,slider=slider,color=color,toggle=toggle}
+    control_cache={cfg=cfg,actions=actions,checkbox=checkbox,slider=slider,toggle=toggle}
     return control_cache
 end
 
@@ -427,6 +515,12 @@ end
 
 local function draw_presets(view, actions, slot_count)
     if section("presets", "Presets", nil, false) then
+        local width=field_width()
+        local minimum=text_width("Vanilla")+3*PAD_X
+        local button_width=width>=minimum*3+2*GAP and (width-2*GAP)/3 or width
+        if imgui.button("Vanilla",{button_width,0}) then actions.apply_builtin("Vanilla") end
+        hint("The game's original look. Turns visual overrides off.","Vanilla")
+        note("These presets replace your visual settings. Save your current look to a custom slot first.")
         heading("Custom presets")
         local labels = {}
         for i = 1, slot_count do labels[i] = "Slot " .. i .. ": " .. (view.slots[i] and view.slots[i].name or "Empty") end
@@ -585,13 +679,195 @@ local function draw_color(cfg, view, actions, counts, toggle)
     end
 end
 
+local methods={"Blurred luminance (vanilla)","Legacy","Off"}
+local method_keys={"blurred","legacy","off"}
+local method_index={blurred=1,legacy=2,off=3}
+local function draw_image(cfg, view, actions, caps, counts, tone_off, slider, toggle)
+    if section("image", "Image", counts.image, false) then
+        if cfg.enabled and tone_off then warning("Enable tonemapping in Experimental to use Custom contrast.") end
+        if caps.contrast or caps.fxaa then heading("Detail & contrast") end
+        if caps.contrast then
+            toggle("Custom contrast", "custom_contrast", "Adjust the contrast of the rendered scene.",
+                function() slider("Contrast", "contrast") end, tone_off)
+        end
+        if caps.fxaa then
+            toggle("Disable FXAA", "disable_fxaa", "Remove the FXAA pass the game applies on top of TAA, including with upscalers. Edges get sharper; fine detail may shimmer slightly more.")
+        end
+        if caps.exposure or caps.local_exposure or caps.blurred_luminance or caps.local_detail then
+            heading("Exposure")
+        end
+        if caps.exposure then
+            toggle("Custom exposure (EV)", "custom_ev", "Shift scene exposure in EV, from -5 to 5. Higher values darken the image. Scene lighting and automatic adaptation still affect the result.",
+                function() slider("Exposure", "ev", "%+.3f EV") end)
+            toggle("Disable Custom exposure on title screen and cutscenes", "preserve_cinematic_exposure",
+                "Suspend Custom exposure on the title screen and during cutscenes. Your chosen exposure resumes during gameplay.", nil, not cfg.custom_ev)
+        end
+        if caps.local_exposure or caps.blurred_luminance or caps.local_detail then
+            toggle("Custom local exposure", "custom_local_exposure", "Change how the game's local exposure balances light and dark areas of the image.", function()
+                local changed,index=combo("Method",method_index[cfg.local_exposure_method],methods)
+                hint("Blurred luminance: the game's own method.\nLegacy: bright areas and distant scenery get lighter and softer, without the edge sharpening of blurred luminance. With frame generation, the screen can flash black for a moment when entering a tent or the smithy, or when fast travelling. Blurred luminance with a lower Local detail softens the image without this issue.\nOff: shadows get much darker, bright areas lighter and fine detail flatter.","Method")
+                if changed then actions.change("local_exposure_method",method_keys[index]) end
+                local method=cfg.local_exposure_method
+                if method=="blurred" and caps.local_detail then
+                    imgui.indent(INDENT)
+                    caption("Local detail")
+                    slider("Local detail","local_detail","%.2f","How strongly local exposure brings out fine detail and texture. Lower values soften the image; 0 removes the effect. Higher values make surfaces look grittier.")
+                    imgui.unindent(INDENT)
+                elseif method=="blurred" then note("Local detail is unavailable.")
+                elseif method=="legacy" and not caps.blurred_luminance then note("Legacy is unavailable.")
+                elseif method=="off" and not caps.local_exposure then note("Turning off local exposure is unavailable.") end
+            end)
+        end
+        if caps.lens_distortion then
+            heading("Lens")
+            toggle("Disable lens distortion", "disable_lens_distortion", "Remove the game's lens distortion, which magnifies the center of the image and bends the edges. You see slightly more at the edges of the screen.")
+        end
+        if view.read_display then view.read_display() end
+        local sdr = view.hdr == "SDR"
+        if caps.gamma or caps.brightness then
+            heading("SDR output")
+            if sdr then note("Gamma and brightness change the scene while the interface keeps its own settings.")
+            elseif view.hdr == "HDR" then warning("SDR gamma and brightness are suspended while the game outputs HDR.")
+            else warning("SDR gamma and brightness are suspended until the display mode is detected as SDR.") end
+        end
+        if caps.gamma then
+            toggle("Custom SDR gamma", "custom_gamma", "Adjust SDR display gamma.",
+                function() slider("Gamma", "gamma") end, not sdr)
+        end
+        if caps.brightness then
+            toggle("Custom SDR brightness", "custom_brightness", "Adjust the darkest and brightest levels of the SDR image.", function()
+                slider("Min brightness", "min_brightness", "Min  %.3f", "Darkest output level. Always stays below Max brightness.")
+                slider("Max brightness", "max_brightness", "Max  %.3f", "Brightest output level. Always stays above Min brightness.")
+            end, not sdr)
+        end
+        end_section()
+    end
+end
+
+-- Bloom and fog ---------------------------------------------------------
+local function draw_atmosphere(cfg, view, caps, counts, slider, toggle)
+    if section("atmosphere", "Bloom & Fog", counts.atmosphere, false) then
+        if view.read_bloom then view.read_bloom() end
+        local blocked=view.bloom_on~=true
+        if caps.bloom_intensity or caps.bloom_threshold then
+            heading("Bloom")
+            if view.bloom_on==false then warning("Bloom is off in the game's graphics options.")
+            elseif blocked then warning("Bloom settings are unavailable.") end
+        end
+        if caps.bloom_intensity then
+            toggle("Custom bloom intensity", "custom_bloom_intensity", "Multiply the scene's bloom. 0 removes it. At the game's threshold the change is subtle; lower Bloom threshold to see more of it.",
+                function() slider("Bloom intensity", "bloom_intensity", "%.3fx") end, blocked)
+        end
+        if caps.bloom_threshold then
+            toggle("Custom bloom threshold", "custom_bloom_threshold", "Higher thresholds restrict bloom to the brightest highlights.",
+                function() slider("Bloom threshold", "bloom_threshold") end, blocked)
+        end
+
+        local disabled=caps.volumetric_fog and cfg.disable_volumetric_fog
+        if caps.volumetric_fog or caps.volumetric_density or caps.volumetric_light
+            or caps.volumetric_near or caps.volumetric_distance then heading("Volumetric fog") end
+        if caps.volumetric_fog then
+            toggle("Disable volumetric fog", "disable_volumetric_fog",
+                "Remove volumetric fog, the haze that fills the air. Distant scenery shows its full color and contrast. The custom volumetric fog options are suspended while this is on.")
+        end
+        if caps.volumetric_density then
+            toggle("Custom volumetric fog density", "custom_volumetric_density",
+                "Multiply the density of the haze that fills the air. 0 clears it, though some local patches of fog can remain.",
+                function() slider("Volumetric density", "volumetric_density", "%.3fx") end, disabled)
+        end
+        if caps.volumetric_light then
+            toggle("Custom volumetric fog brightness", "custom_volumetric_light",
+                "Multiply how much ambient light the fog picks up. Lower values make the haze darker and clearer; higher values make it whiter and milkier.",
+                function() slider("Volumetric brightness", "volumetric_light", "%.3fx") end, disabled)
+        end
+        if caps.volumetric_near then
+            toggle("Custom volumetric fog start distance", "custom_volumetric_near",
+                "Set how far from the camera volumetric fog begins, in game units. Higher values clear the haze around you and in the middle distance; far scenery stays hazy.",
+                function() slider("Near fade", "volumetric_near", "%.1f") end, disabled)
+        end
+        if caps.volumetric_distance then
+            toggle("Custom volumetric fog draw distance", "custom_volumetric_distance",
+                "Limit how far from the camera volumetric fog is drawn. Lower values clear the haze over distant scenery; very low values can show a visible edge where the fog ends.",
+                function() slider("Volumetric distance", "volumetric_distance", "%.3fx") end, disabled)
+        end
+
+        if caps.fog or caps.fog_density or caps.fog_opacity or caps.fog_distance then heading("Height fog") end
+        if caps.fog then toggle("Disable height fog", "disable_fog", "Remove height fog. The custom height fog options are suspended while this is on.") end
+        if caps.fog_density then
+            toggle("Custom height fog density", "custom_fog_density", "Multiply height fog density. A scene with zero fog opacity needs Custom height fog opacity above 0 to show the change.",
+                function() slider("Fog density", "fog_density", "%.3fx") end, caps.fog and cfg.disable_fog)
+        end
+        if caps.fog_opacity then
+            toggle("Custom height fog opacity", "custom_fog_opacity", "Limit how opaque height fog can get. 0 is transparent and 1 allows full opacity.",
+                function() slider("Fog opacity", "fog_opacity") end, caps.fog and cfg.disable_fog)
+        end
+        if caps.fog_distance then
+            toggle("Custom height fog start distance", "custom_fog_distance", "Set how far from the camera height fog begins, in game units.",
+                function() slider("Fog start distance", "fog_distance", "%.1f") end, caps.fog and cfg.disable_fog)
+        end
+        end_section()
+    end
+end
+
+local function draw_visibility(cfg,view,caps,counts,controls)
+    if not section("visibility","Visibility & Glow",counts.visibility,false) then return end
+    local function self_only()
+        imgui.begin_disabled(not caps.hunter_self and not cfg.hunter_fade_self_only)
+        controls.checkbox("Apply only to your hunter","hunter_fade_self_only")
+        hint("Keep only your own hunter visible. Other hunters and quest followers fade normally near the camera.","Apply only to your hunter")
+        imgui.end_disabled()
+        if cfg.hunter_fade_self_only and not caps.hunter_self then
+            warning("Filtering to your hunter is unavailable. Turn off Apply only to your hunter to affect all hunters.")
+        end
+    end
+    local function group(list)
+        for _,c in ipairs(list) do
+            if caps[c.cap] then
+                controls.toggle(c.label,c.key,c.description,c.cap=="hunter" and self_only or nil)
+            else note(c.label.." is unavailable.") end
+        end
+    end
+    local errors=view.visibility_errors or {}
+    local materials=view.material_errors or {}
+    heading("Proximity fade")
+    error_message("Scenery fade error",errors.scenery)
+    error_message("Character fade error",errors.birth_hook or errors.birth or errors.overlap or errors.prune)
+    error_message("Monster fade error",errors.monster)
+    if caps.monster and caps.small_monster==false then note("Small monster fade control is unavailable.") end
+    if caps.monster and caps.collision==false then note("Camera collision fade control is unavailable.") end
+    group(settings.proximity_controls)
+    heading("Dithering")
+    error_message("Material dithering error",materials.hook or materials.restore or materials.scan or materials.queue or materials.wake)
+    error_message("Shadow cascade error",errors.shadow)
+    group(settings.dither_controls)
+    heading("Gathering glow")
+    error_message("Gathering glow error",errors.glow)
+    if caps.gather_glow then
+        controls.toggle("Disable gathering glow","disable_gathering_glow",
+            "Remove the highlight on gathering points. They can be harder to spot. Scoutfly particles stay visible.")
+    else note("Gathering glow is unavailable.") end
+    end_section()
+end
+
+local function draw_advanced(cfg, caps, counts, tone_off, toggle)
+    if section("advanced", "Experimental", counts.advanced, false) then
+        if caps.tonemapping then
+            toggle("Disable tonemapping", "disable_tonemapping", "Bypass the game's tone curve. Exposure and color grading still apply; bright areas can lose detail.")
+            if tone_off then note("Custom contrast is suspended while tonemapping is disabled.") end
+        else note("No experimental options are available with the current game version.") end
+        end_section()
+    end
+end
+
 function M.draw(cfg, view, actions)
     if not imgui.tree_node("Wilds Rehydrated") then return end
     text_cache=body_text
     refresh_text_cache(body_text)
     imgui.push_id("WildsRehydrated")
     local style_vars, style_colors = push_theme()
+    local caps=view.caps or {}
     local counts = active_counts(cfg, view)
+    local tone_off=caps.tonemapping and cfg.disable_tonemapping
     local controls = controls_for(cfg, actions)
     local checkbox = controls.checkbox
 
@@ -606,8 +882,13 @@ function M.draw(cfg, view, actions)
     if view.save_error then warning("Could not save settings; retrying.") end
     draw_presets(view, actions, settings.preset_slots)
     draw_color(cfg, view, actions, counts, controls.toggle)
+    draw_image(cfg,view,actions,caps,counts,tone_off,controls.slider,controls.toggle)
+    draw_atmosphere(cfg,view,caps,counts,controls.slider,controls.toggle)
+    draw_visibility(cfg,view,caps,counts,controls)
+    draw_advanced(cfg,caps,counts,tone_off,controls.toggle)
     if section("diagnostics", "Diagnostics", nil, false) then
         if imgui.button("Read active LUT") then actions.diagnose() end
+        error_message("Visual settings error",view.effect_error,"Check the REFramework log and reset scripts.")
         text(view.diagnostic)
         text(view.rewrite_status())
         subsection("Observed LUT paths", false, function() text(view.history) end)
