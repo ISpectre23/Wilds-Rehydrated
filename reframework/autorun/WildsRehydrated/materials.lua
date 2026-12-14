@@ -68,93 +68,246 @@ return function(cfg,view,fail)
     -- Only the outer ear mesh uses this cutoff. The same material name
     -- also appears on the face and inner ear with different thresholds.
     local outer="Art/Model/Character/ch00/800/2000/ch00_800_2000.mesh"
-    local cutoff=string.unpack("f",string.pack("f",.45))
-    local function ear(o,j,s)
-        for k=0,variables:call(o,j)-1 do
-            if variable:call(o,j,k)=="AlphaTest_Ref" then
-                local v=read:call(o,j,k)
-                if finite(v) and v~=cutoff then
-                    s.alpha,s.threshold=k,v
-                    set(o,j,k,cutoff)
-                end
-                return
+    local fur,feathers={},{}
+    local body="Art/Model/Character/ch07/000/0000/ch07_000_0000.mesh"
+    local object_name=method("via.GameObject","get_Name()")
+    local function plume_group(name)
+        if name=="ch07_000_0000_feather" or name=="ch07_000_0000_feather2" then return feathers end
+    end
+    -- Alternate outfits reuse the same material names. Even the base mesh
+    -- can be shared by multiple prefabs with different visibility settings.
+    local function supported(o,file,plume)
+        if file~=body then return not plume and not file:find("/ch07/",1,true) end
+        if not plume or not object_name then return false end
+        local go=game_object:call(o)
+        local name=go and object_name:call(go)
+        return name=="Body_000" or name=="Body_500"
+    end
+    local function discard(id)
+        owned[id],fur[id],feathers[id]=nil,nil,nil
+    end
+    -- The midpoint on feathers gives the cutoff back to the game.
+    -- Each offset has the same double spacing as the target float.
+    -- Adding and subtracting it rounds the cutoff without allocating a string.
+    local function single(v)
+        local offset=2.0^(29+math.floor(math.log(v,2)))
+        return (offset+v)-offset
+    end
+    local function target(group,value)
+        if group==feathers and value==1 then return nil end
+        local v
+        if group==fur then v=.35+(1-value)*(value<1 and .20 or .15)
+        else v=.10+(1-value)*(value<1 and .55 or .07) end
+        return single(v)
+    end
+    local fur_target,feather_target
+    -- Materials can share a name without sharing their variable layout.
+    -- Treat the last index as a hint and check the name before using it.
+    local dither_indices,cutoff_indices,hair_indices={},{},{}
+    local function locate(o,j,name,indices,key)
+        local n=variables:call(o,j)
+        local index=indices[name]
+        if index and index<n and variable:call(o,j,index)==key then return index end
+        for k=0,n-1 do
+            if variable:call(o,j,k)==key then
+                indices[name]=k
+                return k
             end
         end
     end
+    local function cutoff(o,j,s,to)
+        if not to and not s.applied and not s.pending then return end
+        local k=s.cutoff_index
+        if not k then return end
+        local v=read:call(o,j,k)
+        assert(finite(v),"Could not read the material cutoff.")
+        -- If readback failed after the setter ran, the next successful
+        -- read tells us which write (if any) the material still holds.
+        if s.pending then
+            if v==s.pending then s.applied=s.pending end
+            s.pending=nil
+        end
+        if s.applied and v~=s.applied then s.applied=nil end
+        if not s.applied then s.threshold=nil end
+        if not to then
+            if s.applied then
+                set(o,j,k,s.threshold)
+                s.applied,s.threshold=nil,nil
+            end
+        elseif v~=to then
+            local original=s.threshold or v
+            s.threshold,s.pending=original,to
+            set(o,j,k,to)
+            s.pending=nil
+            if to==original then s.applied,s.threshold=nil,nil
+            else s.applied,s.threshold=to,original end
+        end
+    end
+    -- UI edits and preset loads can coincide. Consume only the last value
+    -- at the next render update, without searching the scene again.
+    local changed,again,dragging,due=false,false,false,0
+    function api.density_changed(key,active)
+        if not key or key=="fur_density" or key=="feather_density" then
+            changed,dragging=true,active==true
+        end
+    end
+    function api.finish_density()
+        dragging=false
+        due=0
+    end
+    local function update(id,r,group,to)
+        local o=r.mesh
+        if not valid:call(o) then discard(id);return end
+        local n=count:call(o)
+        if n~=r.count then return true end
+        for j,s in pairs(r.slots) do
+            if s.group==group and j<n then cutoff(o,j,s,to) end
+        end
+    end
+    local function refresh(group,to)
+        for id,r in pairs(group) do
+            local ok,result=pcall(update,id,r,group,to)
+            if not ok then problem("density",result) end
+            if not ok or result then again=true end
+        end
+    end
+    local function apply_density()
+        local f=target(fur,cfg.fur_density)
+        local p=target(feathers,cfg.feather_density)
+        local force=again
+        changed,again=false,false
+        if force or fur_target~=f then refresh(fur,f) end
+        if force or feather_target~=p then refresh(feathers,p) end
+        fur_target,feather_target=f,p
+        if not again then errors.density=nil end
+    end
     local function restore_slot(o,j,r)
         if j>=count:call(o) or label:call(o,j)~=r.name then return end
-        local n=variables:call(o,j)
-        if r.alpha and r.alpha<n and variable:call(o,j,r.alpha)=="AlphaTest_Ref" then
-            local v=read:call(o,j,r.alpha)
-            assert(finite(v),"Could not read the ear cutoff.")
-            if v==cutoff then set(o,j,r.alpha,r.threshold) end
-            r.alpha=nil
+        if r.applied or r.pending then
+            r.cutoff_index=locate(o,j,r.name,cutoff_indices,"AlphaTest_Ref")
+            cutoff(o,j,r,nil)
         end
-        if r.index>=n or variable:call(o,j,r.index)~="UseTempDither" then return end
+        if r.hair_value then
+            local k=locate(o,j,r.name,hair_indices,"AlphaAdjust")
+            if k then
+                local value=read:call(o,j,k)
+                assert(finite(value),"Could not read the hair opacity.")
+                if value==r.hair_value then set(o,j,k,r.hair_original) end
+            end
+            r.hair_value=nil
+        end
+        if not r.before or r.index>=variables:call(o,j) or variable:call(o,j,r.index)~="UseTempDither" then return end
         local v=read:call(o,j,r.index)
         assert(finite(v),"Could not read the material.")
         if v==0 then set(o,j,r.index,r.before) end
     end
     local function reconcile(id,r,wanted)
         local o=r.mesh
-        if not valid:call(o) then owned[id]=nil;return end
+        if not valid:call(o) then discard(id);return end
         if not ready:call(o) then return true end
         local file=filename(o)
         if not file then return true end
-        if file~=r.file then owned[id]=nil;return end
+        if file~=r.file then discard(id);return end
         for j,s in pairs(r.slots) do
             if wanted&s.kind==0 then
                 restore_slot(o,j,s)
                 r.slots[j]=nil
             end
         end
-        if not next(r.slots) then owned[id]=nil end
+        if wanted&2==0 then fur[id],feathers[id]=nil,nil end
+        if not next(r.slots) then discard(id) end
     end
-    local retry=false
+    -- Pause discovery while iterating the ownership table. Removing the
+    -- current entry is safe, but inserting new keys could invalidate next().
+    local retry,restoring,cursor,failure=false,false
+    local function begin_restore()
+        retry,restoring,cursor,failure=false,true,nil,nil
+    end
     local function restore(wanted)
-        retry=false
-        local failure
-        for id,r in pairs(owned) do
+        local budget=stopped and math.huge or 8
+        while budget>0 do
+            local id,r=next(owned,cursor)
+            if not id then
+                restoring,cursor=false,nil
+                if failure then problem("restore",failure)
+                elseif not retry then errors.restore=nil end
+                return
+            end
+            cursor=id
             local ok,result=pcall(reconcile,id,r,wanted)
             if not ok then failure=result end
             if not ok or result then retry=true end
+            budget=budget-1
         end
-        if failure then problem("restore",failure)
-        elseif not retry then errors.restore=nil end
+    end
+    local function hair(o,j,s)
+        local k=locate(o,j,s.name,hair_indices,"AlphaAdjust")
+        if not k then return end
+        local original=read:call(o,j,k)
+        if not finite(original) or original==s.hair_value then return end
+        local value=string.unpack("f",string.pack("f",original*1.36))
+        if finite(value) and value~=original then
+            s.hair_original,s.hair_value=original,value
+            set(o,j,k,value)
+        end
     end
     local function inspect(o)
         if not o or not valid:call(o) then return end
         if not ready:call(o) then return true end
         local id=address(o)
         local r=owned[id]
-        for j=0,count:call(o)-1 do
+        local size=count:call(o)
+        for j=0,size-1 do
             local name=label:call(o,j)
             local kind=name and group(name)
             if kind and mask&kind~=0 then
-                for k=0,variables:call(o,j)-1 do
-                    if variable:call(o,j,k)=="UseTempDither" then
-                        local v=read:call(o,j,k)
-                        if finite(v) and v~=0 then
-                            local file=filename(o)
-                            if not file then return true end
-                            if not r or r.file~=file then
-                                r={mesh=o,file=file,slots={}}
-                                o:add_ref()
-                                owned[id]=r
+                local k=locate(o,j,name,dither_indices,"UseTempDither")
+                if k then
+                    local v=read:call(o,j,k)
+                    local plume=plume_group(name)
+                    if finite(v) and (v~=0 or plume or name=="AirouFace") then
+                        local file=filename(o)
+                        if not file then return true end
+                        if kind==2 and not supported(o,file,plume) then goto skip end
+                        local bucket=plume or (name=="AirouFace" and file==outer and fur)
+                        -- A high cutoff can erase entire tufts without dithering.
+                        -- Check each slot before writing, even when names match.
+                        if kind==2 and not bucket then
+                            local ref=locate(o,j,name,cutoff_indices,"AlphaTest_Ref")
+                            if ref then
+                                local value=read:call(o,j,ref)
+                                if not finite(value) or value>=.50 then goto skip end
                             end
-                            local s=r.slots[j]
-                            if not s or s.name~=name or s.index~=k then
-                                s={name=name,index=k,kind=kind}
-                                r.slots[j]=s
-                            end
+                        end
+                        if not r or r.file~=file then
+                            discard(id)
+                            r={mesh=o,file=file,slots={}}
+                            o:add_ref()
+                            owned[id]=r
+                        end
+                        r.count=size
+                        local s=r.slots[j]
+                        if not s or s.name~=name or s.index~=k then
+                            s={name=name,index=k,kind=kind}
+                            r.slots[j]=s
+                        end
+                        if v~=0 then
                             s.before=v
                             set(o,j,k,0.0)
-                            if name=="AirouFace" and file==outer then ear(o,j,s) end
                         end
-                        break
+                        if kind==1 then hair(o,j,s) end
+                        if bucket then
+                            s.cutoff_index=locate(o,j,name,cutoff_indices,"AlphaTest_Ref")
+                            s.group=bucket
+                            bucket[id]=r
+                            local to=feather_target
+                            if bucket==fur then to=fur_target end
+                            cutoff(o,j,s,to)
+                        end
                     end
                 end
             end
+            ::skip::
         end
     end
 
@@ -230,7 +383,7 @@ return function(cfg,view,fail)
         if not array and not head and not waiting then return end
         local started=os.clock()
         local retries=0
-        for i=1,64 do
+        for i=1,12 do
             if retries<8 and waiting and waiting.due<=started then
                 retries=retries+1
                 local r=waiting
@@ -249,32 +402,51 @@ return function(cfg,view,fail)
                 if not ok or retry_mesh then enqueue(o,false) end
                 if not ok then error(retry_mesh) end
             else return end
-            if os.clock()-started>=.001 then return end
+            if os.clock()>started then return end
         end
     end
     local sweep=interval(2)
     function api.tick()
+        if mask==0 and not restoring and not retry and
+            (stopped or not cfg.enabled or not (cfg.disable_hair_dithering or cfg.disable_fur_dithering)) then return end
         local wanted=not stopped and cfg.enabled and
             ((cfg.disable_hair_dithering and 1 or 0)|(cfg.disable_fur_dithering and 2 or 0)) or 0
         if wanted~=mask then
+            if wanted&2==0 then
+                changed,again,errors.density=false,false,nil
+                api.finish_density()
+            elseif mask&2==0 then changed=true end
             mask,dirty,array=wanted,wanted~=0,nil
             if mask==0 then pending,head,tail,waiting,last={},nil,nil,nil,nil end
             sweep.reset()
-            restore(mask)
-        elseif retry and (stopped or sweep.due()) then restore(mask)
-        elseif next(owned) and sweep.due() then
+            if next(owned) then begin_restore() end
+        elseif stopped or (retry and not restoring and sweep.due()) then begin_restore()
+        elseif not restoring and next(owned) and sweep.due() then
+            if again then changed=true end
             for id,r in pairs(owned) do
-                if not valid:call(r.mesh) then owned[id]=nil end
+                if not valid:call(r.mesh) then discard(id) end
             end
         end
+        if restoring then
+            restore(mask)
+            if restoring then return end
+        end
         if mask==0 then return end
+        if changed and mask&2~=0 then
+            if not dragging then apply_density()
+            else
+                local now=os.clock()
+                if now>=due then apply_density();due=now+.10 end
+            end
+        end
         job.request(true)
-        if not job.ready() then return end
+        if not job.ready() or view.visibility_inventory then return end
         local ok,err=pcall(advance)
         if not ok then problem("scan",err) else errors.scan=nil end
     end
     function api.reset()
         stopped=true
+        begin_restore()
         api.tick()
         if next(owned) then problem("reset","Some materials could not be restored. Restart the game.") end
     end

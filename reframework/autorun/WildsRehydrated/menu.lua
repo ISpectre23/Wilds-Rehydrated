@@ -350,7 +350,7 @@ end
 
 -- Controls retain the live configuration table, which changes in place.
 local reset_values={ev=0,local_detail=1.5,bloom_intensity=1,volumetric_light=1,volumetric_density=1,
-    volumetric_distance=1,fog_density=1}
+    volumetric_distance=1,fog_density=1,fur_density=1,feather_density=1}
 local display_keys={gamma=true,min_brightness=true,max_brightness=true}
 local control_cache
 local function controls_for(cfg,actions)
@@ -394,6 +394,7 @@ local function controls_for(cfg,actions)
             list:add_circle_filled(right,1.2*scale,color,12)
         end
     end
+    local dragging
     local function slider(id, key, format, description)
         local range=settings.ranges[key]
         local lo,hi=range[1],range[2]
@@ -408,11 +409,18 @@ local function controls_for(cfg,actions)
         format=format or "%.3f"
         imgui.set_next_item_width(math.max(1,field_width()-width-(spacing and 6 or GAP)))
         local changed,value=imgui.slider_float("##"..id,cfg[key],lo,hi,format)
-        if changed and settings.finite(value) then actions.change(key,math.max(lo,math.min(hi,value))) end
+        local density=key=="fur_density" or key=="feather_density"
+        local active=density and imgui.is_item_active and imgui.is_item_active()
+        if changed and settings.finite(value) then actions.change(key,math.max(lo,math.min(hi,value)),active) end
+        if active then dragging=key
+        elseif dragging==key then
+            dragging=nil
+            if actions.finish_density then actions.finish_density() end
+        end
         if description then hint(description,id) end
         imgui.same_line()
         local target=reset_values[key]
-        local message="Reset to vanilla: "
+        local message=(key=="fur_density" or key=="feather_density") and "Reset to default: " or "Reset to vanilla: "
         if target==nil then
             target=actions.original and actions.original(key)
             message=display_keys[key] and "Reset to the game's value: " or "Reset to the game's value here: "
@@ -820,10 +828,19 @@ local function draw_visibility(cfg,view,caps,counts,controls)
             warning("Filtering to your hunter is unavailable. Turn off Apply only to your hunter to affect all hunters.")
         end
     end
+    local function density()
+        caption("Fur density")
+        controls.slider("Fur density","fur_density","%.2f",
+            "How full the fur tufts on Palico ears look without dithering. Higher keeps more of the tips, lower makes them thinner.")
+        caption("Feather density")
+        controls.slider("Feather density","feather_density","%.2f",
+            "How full Seikret feathers look without dithering. Higher fills the edges for a cleaner look, lower frays them like the game but can open small holes.")
+    end
     local function group(list)
         for _,c in ipairs(list) do
             if caps[c.cap] then
-                controls.toggle(c.label,c.key,c.description,c.cap=="hunter" and self_only or nil)
+                local children=c.cap=="hunter" and self_only or c.cap=="coat" and density or nil
+                controls.toggle(c.label,c.key,c.description,children)
             else note(c.label.." is unavailable.") end
         end
     end
@@ -837,8 +854,8 @@ local function draw_visibility(cfg,view,caps,counts,controls)
     if caps.monster and caps.collision==false then note("Camera collision fade control is unavailable.") end
     group(settings.proximity_controls)
     heading("Dithering")
-    error_message("Material dithering error",materials.hook or materials.restore or materials.scan or materials.queue or materials.wake)
-    error_message("Shadow cascade error",errors.shadow)
+    error_message("Material dithering error",materials.hook or materials.density or materials.restore or materials.scan or materials.queue or materials.wake)
+    error_message("Shadow cascade error",errors.light_hook or errors.light_start or errors.shadow)
     group(settings.dither_controls)
     heading("Gathering glow")
     error_message("Gathering glow error",errors.glow)

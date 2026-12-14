@@ -337,6 +337,51 @@ test("fog resets ignore local game values outside the global slider ranges",func
     assert(h.cfg.fog_distance==123 and h.cfg.volumetric_near==12)
 end)
 
+test("density slider reports active edits and the release frame",function()
+    local h=boot()
+    h.view.caps={coat=true}
+    h.cfg.disable_fur_dithering=true
+    local active,finished=true,0
+    imgui.is_item_active=function()return active end
+    h.actions.change=function(k,v,drag)
+        assert(k=="fur_density" and drag)
+        settings.change(h.cfg,k,v)
+    end
+    h.actions.finish_density=function()finished=finished+1 end
+    h.values["Fur density"]=.4;h.draw()
+    assert(finished==0 and h.cfg.fur_density==.4)
+    h.values["Fur density"]=nil;active=false;h.draw();h.draw()
+    assert(finished==1)
+end)
+
+test("coat density sliders follow the toggle and reset separately",function()
+    local h=boot()
+    h.view.caps={coat=true}
+    h.draw()
+    assert(not h.controls["Fur density"] and not h.controls["Feather density"])
+    h.cfg.disable_fur_dithering=true
+    h.values["Fur density"]=.5;h.values["Feather density"]=2
+    h.draw()
+    for _,label in ipairs({"Fur density","Feather density"}) do
+        assert(h.ranges[label][1]==0 and h.ranges[label][2]==2)
+        assert(h.controls[label].format=="%.2f")
+    end
+    local a,b="Reset##reset_fur_density","Reset##reset_feather_density"
+    assert(not h.controls[a].disabled and not h.controls[b].disabled)
+    local tips={}
+    for _,r in ipairs(h.trace) do
+        if r.tooltip then tips[r.tooltip_source]=(tips[r.tooltip_source] or "")..r.label.." " end
+    end
+    for _,k in ipairs({a,b}) do assert(tips[k]:find("Reset to default: 1.00",1,true)) end
+    assert(tips["Fur density"]:find("How full the fur tufts",1,true))
+    assert(tips["Feather density"]:find("How full Seikret feathers",1,true))
+    h.click[a]=true;h.draw()
+    assert(h.cfg.fur_density==1 and h.cfg.feather_density==2)
+    h.click[b]=true;h.draw();h.draw()
+    assert(h.cfg.feather_density==1 and h.controls[a].disabled and h.controls[b].disabled)
+    assert(h.titles.visibility=="Visibility & Glow  (1 on)")
+end)
+
 test("visibility counts supported families and scopes the hunter filter",function()
     local h=boot()
     h.view.caps={hair=true,hunter=true,hunter_self=true,monster=true,gather_glow=true}

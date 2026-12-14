@@ -35,10 +35,12 @@ return function(cfg,view,fail)
 
     local current=method("via.SceneManager","get_CurrentScene")
     local find=method("via.Scene","findComponents(System.Type)")
-    local function list(t)
+    local tagged=method("via.Scene","findGameObjectsWithTag(System.UInt32)")
+    local function list(t,bits)
         local scene
         if current:is_static() then scene=current:call(nil)
         else scene=current:call(sdk.get_native_singleton("via.SceneManager")) end
+        if scene and bits then return tagged:call(scene,bits) end
         return scene and find:call(scene,t)
     end
     -- Character transparency ----------------------------------------------
@@ -102,19 +104,70 @@ return function(cfg,view,fail)
         if not v then toggle(o,true) end
         actors[id]=nil
     end
-    local function update_actors()
+    -- Each family has a tag on its root object. The tag is only a way to
+    -- find candidates. The actual component still decides eligibility.
+    local valid_root=method("via.GameObject","get_Valid")
+    local function tag(name)
+        local f=field("app.GameObjectTag.Value",name)
+        if f then
+            local ok,n=pcall(f.get_data,f,nil)
+            if ok and math.type(n)=="integer" and n>0 then return n end
+        end
+    end
+    local player,cat,bird,npc,enemy_tag=tag("Player"),tag("Otomo"),tag("Porter"),tag("NPC"),tag("Enemy")
+    local function root_tags()
+        if not (tagged and component and valid_root and player and cat and bird and npc and enemy_tag) then return end
+        local bits=0
+        if mask&3~=0 then bits=bits|player end
+        if mask&4~=0 then bits=bits|cat|bird end
+        if mask&8~=0 then bits=bits|npc end
+        if mask&16~=0 then bits=bits|enemy_tag end
+        return bits
+    end
+    local batch,index,total,roots
+    local function visit_entry(o)
+        if roots then
+            if not o or not valid_root:call(o) then return end
+            o=component:call(o,controllers)
+        end
+        visit_actor(o)
+    end
+    local function advance_actors()
+        local limit=math.min(index+10,total)
         local failure
+        while index<limit do
+            local o=batch[index]
+            index=index+1
+            local ok,e=pcall(visit_entry,o)
+            if not ok then failure=e end
+        end
+        if failure then batch=nil;error(failure) end
+        if index==total then batch=nil;dirty=false end
+    end
+    local function update_actors()
+        if batch then return advance_actors() end
+        local failure
+        local remaining=16
         for id,r in pairs(actors) do
             local ok,e=pcall(release_actor,id,r)
             if not ok then failure=e end
+            remaining=remaining-1
+            if not stopped and mask==0 and remaining==0 then
+                if failure then error(failure) end
+                return
+            end
         end
         if mask~=0 then
-            local array=list(controllers)
+            if failure then error(failure) end
+            view.visibility_inventory=true
+            roots=root_tags()
+            local array=list(controllers,roots)
             if not array then return false end
-            for j=0,array:get_size()-1 do
-                local ok,e=pcall(visit_actor,array[j])
-                if not ok then failure=e end
-            end
+            local n=array:get_size()
+            if n>10 then array:add_ref() end
+            batch,index,total=array,0,n
+            if n<=10 then advance_actors() end
+            return
         end
         if failure then error(failure) end
         dirty=false
@@ -154,12 +207,13 @@ return function(cfg,view,fail)
         if caps.npc and active("disable_npc_fade") then wanted=wanted|8 end
         if caps.small_monster and active("disable_monster_fade") then wanted=wanted|16 end
         if wanted~=mask then
+            batch=nil
             mask,dirty=wanted,true
             retry_actors.reset()
             births.request(mask~=0)
         end
         if dirty then
-            if mask==0 or (births.ready() and retry_actors.due()) then
+            if mask==0 or batch or (births.ready() and retry_actors.due()) then
                 prune=false
                 guarded("overlap",update_actors)
             end
@@ -169,10 +223,10 @@ return function(cfg,view,fail)
     -- One-frame requests --------------------------------------------------
     -- The camera consumes both requests itself. Stop sending them as soon
     -- as the corresponding option is turned off.
-    local glow=method(manager,"requestDrawOffGimmickGlow()")
-    local requested
+    local filter="_IsRequestDisableCustomFilter"
+    local requested,glow_owner
     local depth=method(manager,"get_Dither()")
-    caps.gather_glow=not not glow
+    caps.gather_glow=not not field(manager,filter)
     caps.scenery=not not (depth and field("app.mcCamSys_DitherDepth","_IsRequestedDisable"))
     local function request_scenery(cam)
         local o=depth:call(cam)
@@ -194,11 +248,28 @@ return function(cfg,view,fail)
         end
         requested=nil
     end
-    local function request_glow(cam) glow:call(cam) end
+    local function request_glow(cam)
+        if read(cam,filter)~=false then
+            glow_owner=nil
+            return
+        end
+        if glow_owner~=cam then cam:add_ref();glow_owner=cam end
+        write(cam,filter,true)
+        assert(read(cam,filter)==true,"The camera rejected the gathering glow request.")
+    end
+    local function restore_glow()
+        local cam=sdk.get_managed_singleton(manager)
+        if cam==glow_owner and read(cam,filter)==true then
+            write(cam,filter,false)
+            assert(read(cam,filter)==false,"Could not restore the gathering glow request.")
+        end
+        glow_owner=nil
+    end
     local function requests()
         local scenery=caps.scenery and active("disable_scenery_fade")
         local highlight=caps.gather_glow and active("disable_gathering_glow")
         if not scenery and requested then guarded("scenery",restore_request) end
+        if not highlight and glow_owner then guarded("glow",restore_glow) end
         if not scenery and not highlight then return end
         local cam=sdk.get_managed_singleton(manager)
         if not cam then return end
@@ -269,57 +340,101 @@ return function(cfg,view,fail)
     local border=method(light,"get_ShadowBlendBorder")
     local set_border=method(light,"set_ShadowBlendBorder")
     local enabled=method(light,"get_Enabled")
-    caps.shadow=not not (lt and border and set_border and enabled and valid and find and current)
+    local light_start=method("app.ShadowDistanceController","start()")
+    local light_field=field("app.ShadowDistanceController","_Light")
+    caps.shadow=not not (lt and border and set_border and enabled and valid and find and current and light_start and light_field and storage and sdk.to_managed_object)
     local scan=interval(.75)
     local lights={}
-    local generation=0
+    local was_on,discover,changed=false,false,false
     local function change_border(o,v)
         set_border:call(o,v)
         assert(border:call(o)==v,"The light rejected the shadow blend border.")
     end
-    local function visit(o)
-        if not valid:call(o) or not enabled:call(o) then return end
+    local function remember(o)
+        if not o or not valid:call(o) then return end
         local id=address(o)
-        local value=border:call(o)
-        assert(finite(value),"Invalid shadow blend border.")
-        local r=lights[id]
-        if r then r.seen=generation end
-        if value==0 then return end
-        if not r then r={object=o,seen=generation};o:add_ref();lights[id]=r end
-        r.before=value
-        change_border(o,0.0)
+        if not lights[id] then
+            o:add_ref()
+            lights[id]={object=o}
+        end
     end
-    local function release_light(id,r)
+    local function refresh_light(id,r,on)
         local o=r.object
-        if valid:call(o) then
+        if not valid:call(o) then lights[id]=nil;return end
+        if on and enabled:call(o) then
             local v=border:call(o)
             assert(finite(v),"Invalid shadow blend border.")
-            if v==0 then change_border(o,r.before) end
+            if v~=0 then
+                r.before=v
+                change_border(o,0.0)
+            end
+        else
+            if r.before then
+                local v=border:call(o)
+                assert(finite(v),"Invalid shadow blend border.")
+                if v==0 then change_border(o,r.before) end
+                r.before=nil
+            end
+            if not on then lights[id]=nil end
         end
-        lights[id]=nil
     end
-    local was_on=false
+    local function register_light(controller)
+        if controller and valid:call(controller) then
+            local o=read(controller,"_Light")
+            if o then remember(o);changed=true else discover=true end
+        end
+    end
+    -- The controller has resolved its directional light when start returns.
+    local starts=hooks(function(job)
+        sdk.hook(light_start,function(args)
+            if was_on and not stopped and cfg.enabled and job.observe() then
+                storage().distance=sdk.to_managed_object(args[2])
+            end
+        end,function(v)
+            if was_on and not stopped and cfg.enabled then
+                local st=storage()
+                local controller=st.distance
+                st.distance=nil
+                if controller and not guarded("light_start",register_light,controller) then discover=true end
+            end
+            return v
+        end)
+    end,function(e) problem("light_hook",e) end)
     local function update_lights(on)
-        if on and not scan.due(not was_on) then return end
-        was_on=on
-        generation=generation+1
-        if on then
+        if on and not was_on then
+            starts.request(true)
+            if not starts.ready() then return end
+            discover=true
+        end
+        if on and not scan.due(not was_on or changed) then return end
+        was_on,changed=on,false
+        if on and discover then
+            view.visibility_inventory=true
             local array=list(lt)
             if array then
-                for _,o in ipairs(array:get_elements()) do visit(o) end
+                for i=0,array:get_size()-1 do remember(array[i]) end
+                discover=false
+                errors.light_start=nil
             end
         end
+        -- A known light can become enabled without starting again.
         local failure
         for id,r in pairs(lights) do
-            if r.seen~=generation then
-                local ok,e=pcall(release_light,id,r)
-                if not ok then failure=e end
-            end
+            local ok,e=pcall(refresh_light,id,r,on)
+            if not ok then failure=e end
         end
         if failure then error(failure) end
     end
 
+    local busy=false
     function api.tick()
+        if not busy and (stopped or not cfg.enabled or not (cfg.disable_scenery_fade
+            or cfg.disable_hunter_fade or cfg.disable_npc_fade or cfg.disable_monster_fade
+            or cfg.disable_buddy_fade or cfg.disable_shadow_cascade_dithering or cfg.disable_gathering_glow)) then return end
+        busy=true
+        -- Keep the three scene queries on separate frames. Registration
+        -- remains lazy and new controllers still arrive through start.
+        view.visibility_inventory=false
         characters()
         requests()
         local monsters=caps.collision and active("disable_monster_fade")
@@ -331,8 +446,12 @@ return function(cfg,view,fail)
             guarded("monster",update_camera,false)
         end
         local shadows=caps.shadow and active("disable_shadow_cascade_dithering")
-        if shadows or was_on or next(lights) then guarded("shadow",update_lights,shadows)
-        else scan.reset() end
+        if shadows and not was_on and view.visibility_inventory then
+            starts.request(true)
+        elseif shadows or was_on or next(lights) then guarded("shadow",update_lights,shadows)
+        end
+        busy=mask~=0 or dirty or requested~=nil or glow_owner~=nil or monsters or owner~=nil
+            or shadows or was_on or next(lights)~=nil or errors.monster~=nil
     end
     function api.reset() stopped=true;api.tick() end
     return api

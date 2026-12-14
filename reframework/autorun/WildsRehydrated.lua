@@ -1,6 +1,6 @@
 -- Settings and persistence --------------------------------------------------
 local NAME = "Wilds Rehydrated"
-local VERSION = "6.0.0-preview.12"
+local VERSION = "6.0.0-preview.13"
 local settings = require("WildsRehydrated/settings")
 local preset_files = require("WildsRehydrated/preset_files")
 local persistence = require("WildsRehydrated/persistence")
@@ -155,7 +155,8 @@ local function process_preset_files()
 end
 
 view.version, view.preset_files = VERSION, preset_view
-local function changed(key)
+local function changed(key,active)
+    if materials.density_changed then materials.density_changed(key,active) end
     if not key or key=="enabled" or key=="lut_enabled" or key=="use_lut_overrides"
         or key=="pause_lut_in_events" or key=="replacement_lut" or key=="lut_overrides" then
         configure = true
@@ -179,10 +180,13 @@ function actions.original(key)
     local ok,value=pcall(read,key)
     if ok then return value end
 end
-function actions.change(key,value)
+function actions.finish_density()
+    if materials.finish_density then materials.finish_density() end
+end
+function actions.change(key,value,active)
     if not settings.change(cfg,key,value) then return end
     if (key=="enabled" or key=="lut_enabled") and cfg.enabled and cfg.lut_enabled then refresh=true end
-    changed(key)
+    changed(key,active)
 end
 function actions.refresh_custom_luts()
     refresh, configure = true, true

@@ -40,6 +40,7 @@ local defaults = {enabled=true, lut_enabled=false, use_lut_overrides=false, paus
     disable_volumetric_fog=false,custom_volumetric_density=false,volumetric_density=1,
     custom_volumetric_light=false,volumetric_light=1,custom_volumetric_near=false,volumetric_near=-10,
     custom_volumetric_distance=false,volumetric_distance=1,
+    fur_density=1,feather_density=1,
     disable_fog=false,custom_fog_density=false,fog_density=1,custom_fog_opacity=false,fog_opacity=0,
     custom_fog_distance=false,fog_distance=45.86,disable_tonemapping=false,
 }
@@ -72,6 +73,7 @@ M.ranges = {
     min_brightness={-0.999,0.999},max_brightness={0.01,4.999},
     bloom_intensity={0,2},bloom_threshold={0,20},
     volumetric_density={0,2},volumetric_light={0,2},volumetric_near={-10,150},volumetric_distance={0.1,1},
+    fur_density={0,2},feather_density={0,2},
     fog_density={0,2},fog_opacity={0,1},fog_distance={0,10000},
 }
 local function constrain_pairs(out)
