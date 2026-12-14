@@ -28,7 +28,7 @@ end)
 
 test("preset round trip preserves every LUT setting",function()
     local input=settings.sanitize({enabled=false,lut_enabled=true,use_lut_overrides=true,
-        replacement_lut="custom:sub/test.tex",pause_lut_in_events=true,
+        replacement_lut="custom:sub/test.tex",preserve_cinematic_lut=true,
         lut_overrides={["art/first.tex"]="vanilla",["art/second.tex"]="custom:a.tex"}})
     local payload=files.payload({name=" Mist ",settings=input},"1.0")
     assert(payload.format=="WildsRehydrated.preset" and payload.format_version==1 and payload.mod_version=="1.0")

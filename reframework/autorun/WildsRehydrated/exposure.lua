@@ -1,3 +1,5 @@
+-- Exposure offset ----------------------------------------------------------
+-- Local exposure is a ToneMapping row in render_properties.lua.
 local managed=require("WildsRehydrated/managed")
 local defer=require("WildsRehydrated/hooks")
 local protect=require("WildsRehydrated/scene_protection")
@@ -28,8 +30,8 @@ return function(cfg,status,fail,effective,recovered)
     local tone="via.render.ToneMapping"
     local td=sdk.find_type_definition(tone)
     local runtime=td and td.get_runtime_type and td:get_runtime_type()
-    local ev=method(tone,"get_EV")
-    local set_ev=method(tone,"set_EV")
+    local exposure=method(tone,"get_EV")
+    local set_exposure=method(tone,"set_EV")
     local controller="ace.PostEffect.cExposureController"
     local apply=method(controller,"applyToComponent(ace.PostEffect.cExposureParam)")
     local owner=sdk.find_type_definition(controller)
@@ -37,7 +39,7 @@ return function(cfg,status,fail,effective,recovered)
     local size=owner and owner:get_field("_ToneMappingCount")
     local hookable=apply and size and list and valid and camera_object and component and runtime
         and thread and thread.get_hook_storage and sdk.hook
-    caps.exposure=not not (hookable and ev and set_ev and has_scene)
+    caps.exposure=not not (hookable and exposure and set_exposure and has_scene)
     -- The dynamic curve replaces the source EV inside applyToComponent.
     -- Only its final value is a usable baseline for an additive offset.
     local hook,primary,item,stopping
@@ -45,9 +47,9 @@ return function(cfg,status,fail,effective,recovered)
     local function restore(s)
         if not s.object then return end
         if valid:call(s.object) then
-            if s.last and equal(ev:call(s.object),s.last) then
-                set_ev:call(s.object,s.before+0.0)
-                assert(equal(ev:call(s.object),s.before),"Exposure was not restored")
+            if s.last and equal(exposure:call(s.object),s.last) then
+                set_exposure:call(s.object,s.before+0.0)
+                assert(equal(exposure:call(s.object),s.before),"Exposure was not restored")
             end
         end
         s.object,s.last=nil,nil
@@ -58,9 +60,9 @@ return function(cfg,status,fail,effective,recovered)
         return ok
     end
     local function offset()
-        if not caps.exposure or not effective.custom_ev or effective.ev==0 then return end
+        if not caps.exposure or not effective.custom_exposure or effective.exposure==0 then return end
         if cfg.preserve_cinematic_exposure and protected() then return end
-        return effective.ev
+        return effective.exposure
     end
     local function before(args,s)
         local delta=offset()
@@ -76,7 +78,7 @@ return function(cfg,status,fail,effective,recovered)
     end
     local function pre(args)
         if stopping or not cfg.enabled or not primary then return end
-        if not effective.custom_ev then return end
+        if not effective.custom_exposure then return end
         local s=thread.get_hook_storage()
         guarded("Prepare exposure",before,args,s)
     end
@@ -87,11 +89,11 @@ return function(cfg,status,fail,effective,recovered)
         if state.object and state.object~=target then return end
         state.object=target
         if s.wilds_delta then
-            local base=ev:call(target)
+            local base=exposure:call(target)
             assert(finite(base),"Invalid scene exposure")
             state.before,state.last=base,base+s.wilds_delta
-            set_ev:call(target,state.last+0.0)
-            assert(equal(ev:call(target),state.last),"Exposure was not accepted")
+            set_exposure:call(target,state.last+0.0)
+            assert(equal(exposure:call(target),state.last),"Exposure was not accepted")
         end
         hook.observe()
     end
@@ -108,7 +110,7 @@ return function(cfg,status,fail,effective,recovered)
     end)
     local last_camera
     local function update_exposure()
-        local wanted=not stopping and cfg.enabled and caps.exposure and effective.custom_ev
+        local wanted=not stopping and cfg.enabled and caps.exposure and effective.custom_exposure
         hook.request(wanted)
         local target
         if wanted then
@@ -128,89 +130,8 @@ return function(cfg,status,fail,effective,recovered)
             guarded("Restore exposure",restore,state)
         end
     end
-
-    -- SDR output ------------------------------------------------------------
-    local display="via.render.DisplaySettings"
-    local function static(name)
-        local m=method(display,name)
-        if m and m:is_static() then return m end
-    end
-    local function property(name)
-        return {get=static("get_"..name),set=static("set_"..name)}
-    end
-    local hdr=static("get_HDRMode")
-    local gamma,lower,upper=property("Gamma"),property("OutputLowerLimit"),property("OutputUpperLimit")
-    local overlay=property("UseSDRBrightnessOptionForOverlay")
-    local function supported(d) return d.get and d.set end
-    caps.gamma=not not (hdr and supported(gamma) and supported(overlay))
-    caps.brightness=not not (hdr and supported(lower) and supported(upper) and supported(overlay))
-    function api.refresh_status()
-        local v=hdr and hdr:call(nil)
-        status.hdr=type(v)=="boolean" and (v and "HDR" or "SDR") or nil
-        return status.hdr=="SDR"
-    end
-    local display_values={gamma=gamma,min_brightness=lower,max_brightness=upper}
-    function api.original(key)
-        local d=display_values[key]
-        if not d or not d.get or not api.refresh_status() then return end
-        local value=d.get:call(nil)
-        if not finite(value) then return end
-        if d.last~=nil and equal(value,d.last) then return d.before end
-        return value
-    end
-    local function plan(d,active,value)
-        local current=d.get:call(nil)
-        assert(finite(current) or (d==overlay and type(current)=="boolean"),"Invalid display setting")
-        if d.last~=nil and not equal(current,d.last) then d.before,d.last=nil,nil end
-        d.current,d.target,d.active=current,current,active
-        if active then d.target=value elseif d.last~=nil then d.target=d.before end
-    end
-    local function write(d)
-        if not equal(d.current,d.target) then
-            if d.last==nil then d.before=d.current end
-            local previous=d.last
-            d.last=d.target
-            local value=d.target
-            if d~=overlay then value=value+0.0 end
-            local ok,err=pcall(d.set.call,d.set,nil,value)
-            local read=d.get:call(nil)
-            if not equal(read,d.target) then
-                if equal(read,d.current) then d.last=previous end
-                error(err or "Display setting was not accepted")
-            end
-            if not ok then error(err) end
-        end
-        if not d.active then d.before,d.last=nil,nil end
-    end
-    local function brightness(active)
-        plan(lower,active,cfg.min_brightness)
-        plan(upper,active,cfg.max_brightness)
-        if lower.target>=upper.target then
-            -- Never restore an inverted interval over a newer external value.
-            if not lower.active and not upper.active then
-                lower.before,lower.last,upper.before,upper.last=nil,nil,nil,nil
-                return
-            end
-            error("Brightness interval is not ordered")
-        end
-        if lower.target>=upper.current then write(upper);write(lower)
-        else write(lower);write(upper) end
-    end
-    local function update_display()
-        local g=not stopping and cfg.enabled and caps.gamma and cfg.custom_gamma
-        local b=not stopping and cfg.enabled and caps.brightness and cfg.custom_brightness
-        if not g and not b and gamma.last==nil and lower.last==nil and upper.last==nil and overlay.last==nil then return end
-        local ok,sdr=pcall(api.refresh_status)
-        if ok then recovered("Read display mode") else status.hdr=nil;fail("Read display mode",sdr) end
-        g,b=g and ok and sdr,b and ok and sdr
-        if g or b then plan(overlay,true,true);write(overlay) end
-        if g or gamma.last~=nil then plan(gamma,g,cfg.gamma);write(gamma) end
-        if b or lower.last~=nil or upper.last~=nil then guarded("Display brightness",brightness,b) end
-        if not g and not b and overlay.last~=nil then plan(overlay,false);write(overlay) end
-    end
     function api.tick()
         guarded("Update exposure",update_exposure)
-        guarded("Display gamma",update_display)
     end
     function api.reset()
         stopping=true

@@ -16,6 +16,7 @@ return function(bind, managed)
             previous_state = state
             ingame = state and managed.get_type_definition(state) == ingame_type
         end
+        -- An unknown camera state must keep protected settings suspended.
         if is_event ~= false or not ingame then return "Using the game's color grading outside gameplay." end
     end
 end

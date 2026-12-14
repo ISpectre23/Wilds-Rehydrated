@@ -1,6 +1,6 @@
 -- Settings and persistence --------------------------------------------------
 local NAME = "Wilds Rehydrated"
-local VERSION = "6.0.0-preview.13"
+local VERSION = "6.0.0-preview.14"
 local settings = require("WildsRehydrated/settings")
 local preset_files = require("WildsRehydrated/preset_files")
 local persistence = require("WildsRehydrated/persistence")
@@ -26,7 +26,7 @@ end
 
 if not ready then fail("Load LUT adapter",view.error) end
 
--- Image and atmosphere ------------------------------------------------------
+-- Visual controls -----------------------------------------------------------
 local effective=cfg
 local caps={}
 view.caps=caps
@@ -59,9 +59,11 @@ local function load_effect(name)
     end
     return api
 end
-local image=load_effect("image")
-local atmosphere=load_effect("atmosphere")
+local exposure=load_effect("exposure")
+local display=load_effect("display")
+local render_properties=load_effect("render_properties")
 local visibility=load_effect("visibility")
+local shadows=load_effect("shadows")
 local materials=load_effect("materials")
 local function run(key,fn)
     local ok,err=pcall(fn)
@@ -69,9 +71,13 @@ local function run(key,fn)
 end
 local function render()
     if ready then lut.tick() end
-    image.tick()
-    run("Atmosphere",atmosphere.tick)
+    exposure.tick()
+    display.tick()
+    run("Render properties",render_properties.tick)
+    -- Characters, lights and meshes take turns querying the scene.
+    view.visibility_inventory=false
     run("Visibility",visibility.tick)
+    run("Shadows",shadows.tick)
     run("Materials",materials.tick)
 end
 
@@ -158,7 +164,7 @@ view.version, view.preset_files = VERSION, preset_view
 local function changed(key,active)
     if materials.density_changed then materials.density_changed(key,active) end
     if not key or key=="enabled" or key=="lut_enabled" or key=="use_lut_overrides"
-        or key=="pause_lut_in_events" or key=="replacement_lut" or key=="lut_overrides" then
+        or key=="preserve_cinematic_lut" or key=="replacement_lut" or key=="lut_overrides" then
         configure = true
     end
     settings_save.mark()
@@ -174,8 +180,8 @@ function actions.apply_builtin(name)
     status.notice_error=false
 end
 function actions.original(key)
-    local display=key=="gamma" or key=="min_brightness" or key=="max_brightness"
-    local read=(display and image or atmosphere).original
+    local display_value=key=="sdr_gamma" or key=="sdr_min_brightness" or key=="sdr_max_brightness"
+    local read=(display_value and display or render_properties).original
     if not read then return end
     local ok,value=pcall(read,key)
     if ok then return value end
@@ -286,8 +292,8 @@ local function save()
 end
 
 re.on_pre_application_entry("BeginRendering", render)
-function view.read_display() run("Read display mode",image.refresh_status) end
-function view.read_bloom() run("Read bloom",atmosphere.refresh_status) end
+function view.read_display() run("Read display mode",display.refresh_status) end
+function view.read_bloom() run("Read bloom",render_properties.refresh_status) end
 re.on_draw_ui(function()
     view.slots = slots
     menu.draw(cfg, view, actions)
@@ -299,9 +305,11 @@ re.on_script_reset(function()
         settings_save.mark()
         log.error("[Wilds Rehydrated] Could not restore the game's LUTs. Restart the game.")
     end
-    run("Restore image",image.reset)
-    run("Restore atmosphere",atmosphere.reset)
+    run("Restore exposure offset",exposure.reset)
+    run("Restore display",display.reset)
+    run("Restore render properties",render_properties.reset)
     run("Restore visibility",visibility.reset)
+    run("Restore shadows",shadows.reset)
     run("Restore materials",materials.reset)
     save()
     if settings_save.pending() then log.error("[Wilds Rehydrated] Could not save settings for script reload.") end

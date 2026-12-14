@@ -31,18 +31,18 @@ function M.lut_replacement(id)
     end
 end
 
-local defaults = {enabled=true, lut_enabled=false, use_lut_overrides=false, pause_lut_in_events=false,
-    custom_contrast=false,contrast=0.3,custom_ev=false,ev=0,
+local defaults = {enabled=true, lut_enabled=false, use_lut_overrides=false, preserve_cinematic_lut=false,
+    custom_contrast=false,contrast=0.3,custom_exposure=false,exposure=0,
     preserve_cinematic_exposure=true,custom_local_exposure=false,local_exposure_method="blurred",
     local_detail=1.5,disable_lens_distortion=false,disable_fxaa=false,
-    custom_gamma=false,gamma=1,custom_brightness=false,min_brightness=0,max_brightness=1,
+    custom_sdr_gamma=false,sdr_gamma=1,custom_sdr_brightness=false,sdr_min_brightness=0,sdr_max_brightness=1,
     custom_bloom_intensity=false,bloom_intensity=1,custom_bloom_threshold=false,bloom_threshold=10,
-    disable_volumetric_fog=false,custom_volumetric_density=false,volumetric_density=1,
-    custom_volumetric_light=false,volumetric_light=1,custom_volumetric_near=false,volumetric_near=-10,
-    custom_volumetric_distance=false,volumetric_distance=1,
+    disable_volumetric_fog=false,custom_volumetric_fog_density=false,volumetric_fog_density=1,
+    custom_volumetric_fog_brightness=false,volumetric_fog_brightness=1,custom_volumetric_fog_start_distance=false,volumetric_fog_start_distance=-10,
+    custom_volumetric_fog_draw_distance=false,volumetric_fog_draw_distance=1,
     fur_density=1,feather_density=1,
-    disable_fog=false,custom_fog_density=false,fog_density=1,custom_fog_opacity=false,fog_opacity=0,
-    custom_fog_distance=false,fog_distance=45.86,disable_tonemapping=false,
+    disable_height_fog=false,custom_height_fog_density=false,height_fog_density=1,custom_height_fog_opacity=false,height_fog_opacity=0,
+    custom_height_fog_start_distance=false,height_fog_start_distance=45.86,disable_tonemapping=false,
 }
 M.proximity_controls={
     {key="disable_scenery_fade",cap="scenery",label="Disable scenery fade",
@@ -59,8 +59,8 @@ M.proximity_controls={
 M.dither_controls={
     {key="disable_hair_dithering",cap="hair",label="Disable hair dithering",
         description="Remove the shifting dot pattern on hair, eyebrows and eyelashes. Hair tips look sharper but more solid and less natural."},
-    {key="disable_fur_dithering",cap="coat",label="Disable fur and feather dithering",
-        description="Remove the shifting dot pattern on fur and feathers. Tips look sharper but less soft and natural."},
+    {key="disable_fur_and_feather_dithering",cap="fur",label="Disable fur and feather dithering",
+        description="Remove the shifting dot pattern on fur and feathers. Long fur and some Seikret outfits keep it so their strands stay whole. Tips look sharper but less soft and natural."},
     {key="disable_shadow_cascade_dithering",cap="shadow",label="Disable shadow cascade dithering",
         description="Remove the blended band between levels of shadow detail. Shadows look sharper, but the switch between levels is easier to spot as you move."},
 }
@@ -69,15 +69,15 @@ defaults.hunter_fade_self_only=false
 for _,control in ipairs(M.proximity_controls) do defaults[control.key]=false end
 for _,control in ipairs(M.dither_controls) do defaults[control.key]=false end
 M.ranges = {
-    contrast={0.1,0.8},ev={-5,5},local_detail={0,3},gamma={0.1,4.999},
-    min_brightness={-0.999,0.999},max_brightness={0.01,4.999},
+    contrast={0.1,0.8},exposure={-5,5},local_detail={0,3},sdr_gamma={0.1,4.999},
+    sdr_min_brightness={-0.999,0.999},sdr_max_brightness={0.01,4.999},
     bloom_intensity={0,2},bloom_threshold={0,20},
-    volumetric_density={0,2},volumetric_light={0,2},volumetric_near={-10,150},volumetric_distance={0.1,1},
+    volumetric_fog_density={0,2},volumetric_fog_brightness={0,2},volumetric_fog_start_distance={-10,150},volumetric_fog_draw_distance={0.1,1},
     fur_density={0,2},feather_density={0,2},
-    fog_density={0,2},fog_opacity={0,1},fog_distance={0,10000},
+    height_fog_density={0,2},height_fog_opacity={0,1},height_fog_start_distance={0,10000},
 }
 local function constrain_pairs(out)
-    if out.min_brightness>out.max_brightness-0.001 then out.min_brightness,out.max_brightness=0,1 end
+    if out.sdr_min_brightness>out.sdr_max_brightness-0.001 then out.sdr_min_brightness,out.sdr_max_brightness=0,1 end
 end
 function M.finite(value)
     return type(value)=="number" and value==value and math.abs(value)<math.huge
@@ -151,10 +151,10 @@ function M.change(cfg,key,value)
     elseif defaults[key]~=nil then value=clean_scalar(key,value)
     else return false end
     local previous=cfg[key]
-    local low,high=cfg.min_brightness,cfg.max_brightness
+    local low,high=cfg.sdr_min_brightness,cfg.sdr_max_brightness
     cfg[key]=value
     constrain_pairs(cfg)
-    return previous~=cfg[key] or low~=cfg.min_brightness or high~=cfg.max_brightness
+    return previous~=cfg[key] or low~=cfg.sdr_min_brightness or high~=cfg.sdr_max_brightness
 end
 
 function M.preset_snapshot(input)

@@ -335,106 +335,13 @@ return function(cfg,view,fail)
             update_alpha(o,far,true)
         end
     end
-    local light="via.render.DirectionalLight"
-    local lt=runtime_type(light)
-    local border=method(light,"get_ShadowBlendBorder")
-    local set_border=method(light,"set_ShadowBlendBorder")
-    local enabled=method(light,"get_Enabled")
-    local light_start=method("app.ShadowDistanceController","start()")
-    local light_field=field("app.ShadowDistanceController","_Light")
-    caps.shadow=not not (lt and border and set_border and enabled and valid and find and current and light_start and light_field and storage and sdk.to_managed_object)
-    local scan=interval(.75)
-    local lights={}
-    local was_on,discover,changed=false,false,false
-    local function change_border(o,v)
-        set_border:call(o,v)
-        assert(border:call(o)==v,"The light rejected the shadow blend border.")
-    end
-    local function remember(o)
-        if not o or not valid:call(o) then return end
-        local id=address(o)
-        if not lights[id] then
-            o:add_ref()
-            lights[id]={object=o}
-        end
-    end
-    local function refresh_light(id,r,on)
-        local o=r.object
-        if not valid:call(o) then lights[id]=nil;return end
-        if on and enabled:call(o) then
-            local v=border:call(o)
-            assert(finite(v),"Invalid shadow blend border.")
-            if v~=0 then
-                r.before=v
-                change_border(o,0.0)
-            end
-        else
-            if r.before then
-                local v=border:call(o)
-                assert(finite(v),"Invalid shadow blend border.")
-                if v==0 then change_border(o,r.before) end
-                r.before=nil
-            end
-            if not on then lights[id]=nil end
-        end
-    end
-    local function register_light(controller)
-        if controller and valid:call(controller) then
-            local o=read(controller,"_Light")
-            if o then remember(o);changed=true else discover=true end
-        end
-    end
-    -- The controller has resolved its directional light when start returns.
-    local starts=hooks(function(job)
-        sdk.hook(light_start,function(args)
-            if was_on and not stopped and cfg.enabled and job.observe() then
-                storage().distance=sdk.to_managed_object(args[2])
-            end
-        end,function(v)
-            if was_on and not stopped and cfg.enabled then
-                local st=storage()
-                local controller=st.distance
-                st.distance=nil
-                if controller and not guarded("light_start",register_light,controller) then discover=true end
-            end
-            return v
-        end)
-    end,function(e) problem("light_hook",e) end)
-    local function update_lights(on)
-        if on and not was_on then
-            starts.request(true)
-            if not starts.ready() then return end
-            discover=true
-        end
-        if on and not scan.due(not was_on or changed) then return end
-        was_on,changed=on,false
-        if on and discover then
-            view.visibility_inventory=true
-            local array=list(lt)
-            if array then
-                for i=0,array:get_size()-1 do remember(array[i]) end
-                discover=false
-                errors.light_start=nil
-            end
-        end
-        -- A known light can become enabled without starting again.
-        local failure
-        for id,r in pairs(lights) do
-            local ok,e=pcall(refresh_light,id,r,on)
-            if not ok then failure=e end
-        end
-        if failure then error(failure) end
-    end
 
     local busy=false
     function api.tick()
         if not busy and (stopped or not cfg.enabled or not (cfg.disable_scenery_fade
             or cfg.disable_hunter_fade or cfg.disable_npc_fade or cfg.disable_monster_fade
-            or cfg.disable_buddy_fade or cfg.disable_shadow_cascade_dithering or cfg.disable_gathering_glow)) then return end
+            or cfg.disable_buddy_fade or cfg.disable_gathering_glow)) then return end
         busy=true
-        -- Keep the three scene queries on separate frames. Registration
-        -- remains lazy and new controllers still arrive through start.
-        view.visibility_inventory=false
         characters()
         requests()
         local monsters=caps.collision and active("disable_monster_fade")
@@ -445,13 +352,8 @@ return function(cfg,view,fail)
             refresh.reset()
             guarded("monster",update_camera,false)
         end
-        local shadows=caps.shadow and active("disable_shadow_cascade_dithering")
-        if shadows and not was_on and view.visibility_inventory then
-            starts.request(true)
-        elseif shadows or was_on or next(lights) then guarded("shadow",update_lights,shadows)
-        end
         busy=mask~=0 or dirty or requested~=nil or glow_owner~=nil or monsters or owner~=nil
-            or shadows or was_on or next(lights)~=nil or errors.monster~=nil
+            or errors.monster~=nil
     end
     function api.reset() stopped=true;api.tick() end
     return api

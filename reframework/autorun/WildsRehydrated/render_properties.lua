@@ -19,15 +19,15 @@ return function(cfg,status,fail,effective,recovered)
     end
     local camera_object=method(td("via.Component"),"get_GameObject()")
     local get_component=method(td("via.GameObject"),"getComponent(System.Type)")
-    local types={bloom=td("via.render.SoftBloom"),fog=td("via.render.Fog"),render=td("via.render.RenderConfig")}
+    local types={bloom=td("via.render.SoftBloom"),height_fog=td("via.render.Fog"),render=td("via.render.RenderConfig")}
     types.tone=td("via.render.ToneMapping")
-    types.vfog=td("via.render.VolumetricFogControl")
-    types.volume=td("via.render.VolumetricFog")
+    types.volumetric_fog=td("via.render.VolumetricFogControl")
+    types.fog_volume=td("via.render.VolumetricFog")
     local render_get=method(td("via.render.Renderer"),"get_RenderConfig")
     local valid_component=method(td("via.Component"),"get_Valid")
     local bloom_enabled=method(types.render,"get_BloomEnable")
     local runtime,objects={},{}
-    for _,group in ipairs({"tone","bloom","fog","vfog","volume"}) do
+    for _,group in ipairs({"tone","bloom","height_fog","volumetric_fog","fog_volume"}) do
         if types[group] and camera_object and get_component and valid_component then
             local ok,result=pcall(types[group].get_runtime_type,types[group])
             if ok then runtime[group]=result end
@@ -43,15 +43,15 @@ return function(cfg,status,fail,effective,recovered)
         {id="lens_distortion",group="render",property="LensDistortionSetting",kind="enum",mode="constant",toggle="disable_lens_distortion",value=2},
         {id="bloom_intensity",group="bloom",property="OutputRatio",kind="number",mode="scale",toggle="custom_bloom_intensity",key="bloom_intensity"},
         {id="bloom_threshold",group="bloom",property="Threshold",kind="number",mode="absolute",toggle="custom_bloom_threshold",key="bloom_threshold"},
-        {id="volumetric_fog",group="vfog",property="Enabled",kind="boolean",mode="disable",toggle="disable_volumetric_fog"},
-        {id="volumetric_density",group="volume",property="Density",kind="number",mode="scale",toggle="custom_volumetric_density",key="volumetric_density"},
-        {id="volumetric_light",group="vfog",property="AmbientLightRate",kind="number",mode="scale",toggle="custom_volumetric_light",key="volumetric_light"},
-        {id="volumetric_near",group="vfog",property="NearFadeParams",kind="near",mode="absolute",toggle="custom_volumetric_near",key="volumetric_near"},
-        {id="volumetric_distance",group="vfog",property="FogCullingDistance",kind="number",mode="scale",toggle="custom_volumetric_distance",key="volumetric_distance"},
-        {id="fog_enabled",group="fog",property="Enabled",kind="boolean",mode="disable",toggle="disable_fog",cap="fog"},
-        {id="fog_density",group="fog",property="Density",kind="number",mode="scale",toggle="custom_fog_density",key="fog_density"},
-        {id="fog_opacity",group="fog",property="MaxOpacity",kind="number",mode="absolute",toggle="custom_fog_opacity",key="fog_opacity"},
-        {id="fog_distance",group="fog",property="StartDistance",kind="number",mode="absolute",toggle="custom_fog_distance",key="fog_distance"},
+        {id="volumetric_fog",group="volumetric_fog",property="Enabled",kind="boolean",mode="disable",toggle="disable_volumetric_fog"},
+        {id="volumetric_fog_density",group="fog_volume",property="Density",kind="number",mode="scale",toggle="custom_volumetric_fog_density",key="volumetric_fog_density"},
+        {id="volumetric_fog_brightness",group="volumetric_fog",property="AmbientLightRate",kind="number",mode="scale",toggle="custom_volumetric_fog_brightness",key="volumetric_fog_brightness"},
+        {id="volumetric_fog_start_distance",group="volumetric_fog",property="NearFadeParams",kind="near",mode="absolute",toggle="custom_volumetric_fog_start_distance",key="volumetric_fog_start_distance"},
+        {id="volumetric_fog_draw_distance",group="volumetric_fog",property="FogCullingDistance",kind="number",mode="scale",toggle="custom_volumetric_fog_draw_distance",key="volumetric_fog_draw_distance"},
+        {id="height_fog_enabled",group="height_fog",property="Enabled",kind="boolean",mode="disable",toggle="disable_height_fog",cap="height_fog"},
+        {id="height_fog_density",group="height_fog",property="Density",kind="number",mode="scale",toggle="custom_height_fog_density",key="height_fog_density"},
+        {id="height_fog_opacity",group="height_fog",property="MaxOpacity",kind="number",mode="absolute",toggle="custom_height_fog_opacity",key="height_fog_opacity"},
+        {id="height_fog_start_distance",group="height_fog",property="StartDistance",kind="number",mode="absolute",toggle="custom_height_fog_start_distance",key="height_fog_start_distance"},
     }
     for _,c in ipairs(controls) do
         local suffix=(c.kind=="enum" and "" or "_")..c.property
@@ -92,12 +92,12 @@ return function(cfg,status,fail,effective,recovered)
         c.states[object]=nil
     end
     local function active(c)
-        local values=(c.group=="bloom" or c.group=="fog" or c.group=="volume" or c.group=="vfog") and effective or cfg
+        local values=(c.group=="bloom" or c.group=="height_fog" or c.group=="fog_volume" or c.group=="volumetric_fog") and effective or cfg
         if not cfg.enabled or not values[c.toggle] then return false end
-        if (c.group=="vfog" or c.group=="volume") and c.mode~="disable"
+        if (c.group=="volumetric_fog" or c.group=="fog_volume") and c.mode~="disable"
             and effective.disable_volumetric_fog and api.volumetric_fog then return false end
         if c.group=="bloom" and status.bloom_on~=true then return false end
-        if c.group=="fog" and c.mode~="disable" and effective.disable_fog and api.fog then return false end
+        if c.group=="height_fog" and c.mode~="disable" and effective.disable_height_fog and api.height_fog then return false end
         if c.method and c.method~=cfg.local_exposure_method then return false end
         if c.id=="contrast" and cfg.disable_tonemapping and api.tonemapping then return false end
         return true
@@ -146,7 +146,7 @@ return function(cfg,status,fail,effective,recovered)
             checked=true
             local current=sdk.get_primary_camera()
             if camera~=current then
-                cached.tone,cached.bloom,cached.fog,cached.vfog=nil,nil,nil,nil
+                cached.tone,cached.bloom,cached.height_fog,cached.volumetric_fog=nil,nil,nil,nil
                 camera=current
             end
         end
@@ -185,15 +185,15 @@ return function(cfg,status,fail,effective,recovered)
     local scan=require("WildsRehydrated/interval")(.75)
     local current=method(td("via.SceneManager"),"get_CurrentScene")
     local find=method(td("via.Scene"),"findComponents(System.Type)")
-    local kind=method(types.volume,"get_VolumeType")
-    local enabled=method(types.volume,"get_Enabled")
+    local kind=method(types.fog_volume,"get_VolumeType")
+    local enabled=method(types.fog_volume,"get_Enabled")
     local live={}
     local scanning=false
     local function inventory()
         local scene
         if current:is_static() then scene=current:call(nil)
         else scene=current:call(sdk.get_native_singleton("via.SceneManager")) end
-        local array=scene and find:call(scene,runtime.volume)
+        local array=scene and find:call(scene,runtime.fog_volume)
         local found={}
         if array then
             for _,o in ipairs(array:get_elements()) do
@@ -203,7 +203,7 @@ return function(cfg,status,fail,effective,recovered)
         live=found
     end
     local function update_density(c,wanted)
-        if wanted and scan.due(not scanning) then guarded("Find global fog",inventory) end
+        if wanted and scan.due(not scanning) then guarded("Find global fog volumes",inventory) end
         if scanning and not wanted then live={} end
         scanning=wanted
         for o,state in pairs(c.states) do
@@ -223,7 +223,7 @@ return function(cfg,status,fail,effective,recovered)
         local apply=method(owner,"applyToComponent")
         local count=owner and owner.get_field and owner:get_field("_"..prefix.."Count")
         local list=owner and owner.get_field and owner:get_field("_"..prefix.."s")
-        local volume=group=="volume"
+        local fog_volume=group=="fog_volume"
         local list_item
         local items={}
         local wanted=false
@@ -261,9 +261,9 @@ return function(cfg,status,fail,effective,recovered)
             if not list_item then list_item=assert(managed.get_type_definition(targets):get_method("get_Item(System.Int32)")) end
             local o=list_item:call(targets,0)
             if not o or not valid_component:call(o) then return end
-            if volume then
+            if fog_volume then
                 if not live[o] or kind:call(o)~=0 then return end
-            elseif o~=cached.vfog then return end
+            elseif o~=cached.volumetric_fog then return end
             local p=sdk.to_managed_object(args[3])
             if not p then return end
             local edits
@@ -299,7 +299,7 @@ return function(cfg,status,fail,effective,recovered)
                 local e={property=c.property,kind=c.kind,get=method(param,"get_"..c.property),
                     set=method(param,"set_"..c.property),source_key="Restore parameter "..c.id}
                 c.available=not not (c.available and e.get and e.set and apply and count and list and thread
-                    and thread.get_hook_storage and sdk.hook and (not volume or current and find and kind and enabled))
+                    and thread.get_hook_storage and sdk.hook and (not fog_volume or current and find and kind and enabled))
                 api[c.id]=c.available
                 if c.available then
                     c.source=e
@@ -316,19 +316,19 @@ return function(cfg,status,fail,effective,recovered)
             job.request(wanted)
         end
     end
-    local fog_hook=controller("vfog","cVolumetricFogControl","VFogControl")
-    local density_hook=controller("volume","cVolumetricFog","VolumetricFog")
+    local fog_hook=controller("volumetric_fog","cVolumetricFogControl","VFogControl")
+    local density_hook=controller("fog_volume","cVolumetricFog","VolumetricFog")
     local function update(reset)
         fog_hook(reset)
         density_hook(reset)
-        objects.vfog=nil
+        objects.volumetric_fog=nil
         checked,go=false,nil
-        objects.tone,objects.bloom,objects.fog,objects.render=nil,nil,nil,nil
+        objects.tone,objects.bloom,objects.height_fog,objects.render=nil,nil,nil,nil
         if not reset and cfg.enabled and (effective.custom_bloom_intensity or effective.custom_bloom_threshold) then
             guarded("Read bloom",api.refresh_status)
         end
         for _,c in ipairs(controls) do
-            if c.group=="volume" then
+            if c.group=="fog_volume" then
                 update_density(c,not reset and c.available and active(c))
             else
             local object

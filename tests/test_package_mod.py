@@ -137,11 +137,14 @@ def check_archive_contents(source=SOURCE):
         assert sha256((ROOT / fonts / name).read_bytes()).hexdigest() == digest
     expected = {
         Path("modinfo.ini"), license_entry, entrypoint,
-        autorun / "WildsRehydrated/image.lua", autorun / "WildsRehydrated/atmosphere.lua",
+        autorun / "WildsRehydrated/exposure.lua", autorun / "WildsRehydrated/display.lua",
+        autorun / "WildsRehydrated/render_properties.lua", autorun / "WildsRehydrated/shadows.lua",
         autorun / "WildsRehydrated/visibility.lua", autorun / "WildsRehydrated/materials.lua",
         fonts / "WildsRehydratedTitle.ttf", fonts / "OFL.txt", luts / "custom_lut/README.txt",
         *(path.relative_to(ROOT) for path in (ROOT / autorun / "WildsRehydrated").glob("*.lua")),
     }
+    for old in ("image.lua", "atmosphere.lua"):
+        assert autorun / "WildsRehydrated" / old not in expected
     excluded = {Path("README.md"), Path("CHANGELOG.md"),
                 *(path.relative_to(ROOT) for path in (ROOT / "docs").rglob("*") if path.is_file())}
 

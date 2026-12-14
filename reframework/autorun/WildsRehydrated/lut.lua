@@ -164,6 +164,8 @@ return function(catalog)
             return slot.raw_path
         end
         if target and before_id ~= target.id then
+            -- The game can restore the same original every frame.
+            -- This replacement was already verified on this corrector.
             local repeat_write = slot.applied_id == target.id and slot.original_id == before_id
             if not repeat_write then
                 if before then before:add_ref() end
@@ -246,7 +248,7 @@ return function(catalog)
 
     function api.configure(cfg, indexed, validate)
         restore()
-        stopped, replacing, protect, dirty = false, cfg.enabled and cfg.lut_enabled, cfg.pause_lut_in_events, true
+        stopped, replacing, protect, dirty = false, cfg.enabled and cfg.lut_enabled, cfg.preserve_cinematic_lut, true
         api.status, api.error, api.unavailable, api.custom_active, api.restoration_failed = nil, nil, {}, false, false
         api.current[0], api.current[1] = nil, nil
         for index = 0, 1 do slots[index].seen, slots[index].seen_color, slots[index].choice = nil, nil, nil end

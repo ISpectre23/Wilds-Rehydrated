@@ -321,8 +321,8 @@ local function active_counts(cfg, view)
     local method=cfg.local_exposure_method
     local exposure=method=="off" and c.local_exposure or method=="legacy" and c.blurred_luminance
         or method=="blurred" and c.local_detail
-    local volume=c.volumetric_fog and cfg.disable_volumetric_fog
-    local fog=c.fog and cfg.disable_fog
+    local volumetric_fog=c.volumetric_fog and cfg.disable_volumetric_fog
+    local height_fog=c.height_fog and cfg.disable_height_fog
     local sdr=view.hdr=="SDR"
     local visibility=count(c.gather_glow and cfg.disable_gathering_glow)
     for _,list in ipairs({settings.proximity_controls,settings.dither_controls}) do
@@ -334,24 +334,24 @@ local function active_counts(cfg, view)
     end
     return {visibility=visibility,color=count(luts, luts and cfg.use_lut_overrides),
         image=count(c.fxaa and cfg.disable_fxaa,c.contrast and cfg.custom_contrast and not tone,
-            c.exposure and cfg.custom_ev,exposure and cfg.custom_local_exposure,
-            c.lens_distortion and cfg.disable_lens_distortion,sdr and c.gamma and cfg.custom_gamma,
-            sdr and c.brightness and cfg.custom_brightness),
+            c.exposure and cfg.custom_exposure,exposure and cfg.custom_local_exposure,
+            c.lens_distortion and cfg.disable_lens_distortion,sdr and c.sdr_gamma and cfg.custom_sdr_gamma,
+            sdr and c.sdr_brightness and cfg.custom_sdr_brightness),
         atmosphere=count(view.bloom_on and c.bloom_intensity and cfg.custom_bloom_intensity,
-            view.bloom_on and c.bloom_threshold and cfg.custom_bloom_threshold,fog,
-            volume,not volume and c.volumetric_density and cfg.custom_volumetric_density,
-            not volume and c.volumetric_light and cfg.custom_volumetric_light,
-            not volume and c.volumetric_distance and cfg.custom_volumetric_distance,
-            not volume and c.volumetric_near and cfg.custom_volumetric_near,
-            not fog and c.fog_density and cfg.custom_fog_density,not fog and c.fog_opacity and cfg.custom_fog_opacity,
-            not fog and c.fog_distance and cfg.custom_fog_distance),
+            view.bloom_on and c.bloom_threshold and cfg.custom_bloom_threshold,height_fog,
+            volumetric_fog,not volumetric_fog and c.volumetric_fog_density and cfg.custom_volumetric_fog_density,
+            not volumetric_fog and c.volumetric_fog_brightness and cfg.custom_volumetric_fog_brightness,
+            not volumetric_fog and c.volumetric_fog_draw_distance and cfg.custom_volumetric_fog_draw_distance,
+            not volumetric_fog and c.volumetric_fog_start_distance and cfg.custom_volumetric_fog_start_distance,
+            not height_fog and c.height_fog_density and cfg.custom_height_fog_density,not height_fog and c.height_fog_opacity and cfg.custom_height_fog_opacity,
+            not height_fog and c.height_fog_start_distance and cfg.custom_height_fog_start_distance),
         advanced=count(tone)}
 end
 
 -- Controls retain the live configuration table, which changes in place.
-local reset_values={ev=0,local_detail=1.5,bloom_intensity=1,volumetric_light=1,volumetric_density=1,
-    volumetric_distance=1,fog_density=1,fur_density=1,feather_density=1}
-local display_keys={gamma=true,min_brightness=true,max_brightness=true}
+local reset_values={exposure=0,local_detail=1.5,bloom_intensity=1,volumetric_fog_brightness=1,volumetric_fog_density=1,
+    volumetric_fog_draw_distance=1,height_fog_density=1,fur_density=1,feather_density=1}
+local display_keys={sdr_gamma=true,sdr_min_brightness=true,sdr_max_brightness=true}
 local control_cache
 local function controls_for(cfg,actions)
     if control_cache and control_cache.cfg==cfg and control_cache.actions==actions then return control_cache end
@@ -398,8 +398,8 @@ local function controls_for(cfg,actions)
     local function slider(id, key, format, description)
         local range=settings.ranges[key]
         local lo,hi=range[1],range[2]
-        if key=="min_brightness" then hi=math.min(hi,cfg.max_brightness-.001) end
-        if key=="max_brightness" then lo=math.max(lo,cfg.min_brightness+.001) end
+        if key=="sdr_min_brightness" then hi=math.min(hi,cfg.sdr_max_brightness-.001) end
+        if key=="sdr_max_brightness" then lo=math.max(lo,cfg.sdr_min_brightness+.001) end
         local size=text_size("M").y+2*PAD_Y
         local list=imgui.get_window_draw_list and imgui.get_cursor_screen_pos and Vector2f and imgui.get_window_draw_list()
         local icon=list and list.path_clear and list.path_arc_to and list.path_line_to and list.path_stroke
@@ -575,8 +575,8 @@ local function draw_color(cfg, view, actions, counts, toggle)
         toggle("LUT replacement", "lut_enabled",
             "Replace the game's LUTs using Global replacement and LUT overrides. Turning it off gives the game back its own LUTs and keeps your choices.", nil, not view.ready)
         if not view.ready then warning("LUT replacement is unavailable with the current REFramework or game version.") end
-        if lut and (lut.protection_available or cfg.pause_lut_in_events) then
-            toggle(pause_label, "pause_lut_in_events",
+        if lut and (lut.protection_available or cfg.preserve_cinematic_lut) then
+            toggle(pause_label, "preserve_cinematic_lut",
                 "Use the game's own color grading on the title screen and during cutscenes. Your LUTs come back when gameplay resumes.", nil,
                 not cfg.lut_enabled and lut.protection_available)
             if not lut.protection_available then
@@ -705,10 +705,10 @@ local function draw_image(cfg, view, actions, caps, counts, tone_off, slider, to
             heading("Exposure")
         end
         if caps.exposure then
-            toggle("Custom exposure (EV)", "custom_ev", "Shift scene exposure in EV, from -5 to 5. Higher values darken the image. Scene lighting and automatic adaptation still affect the result.",
-                function() slider("Exposure", "ev", "%+.3f EV") end)
+            toggle("Custom exposure (EV)", "custom_exposure", "Shift scene exposure in EV, from -5 to 5. Higher values darken the image. Scene lighting and automatic adaptation still affect the result.",
+                function() slider("Exposure", "exposure", "%+.3f EV") end)
             toggle("Disable Custom exposure on title screen and cutscenes", "preserve_cinematic_exposure",
-                "Suspend Custom exposure on the title screen and during cutscenes. Your chosen exposure resumes during gameplay.", nil, not cfg.custom_ev)
+                "Suspend Custom exposure on the title screen and during cutscenes. Your chosen exposure resumes during gameplay.", nil, not cfg.custom_exposure)
         end
         if caps.local_exposure or caps.blurred_luminance or caps.local_detail then
             toggle("Custom local exposure", "custom_local_exposure", "Change how the game's local exposure balances light and dark areas of the image.", function()
@@ -732,20 +732,20 @@ local function draw_image(cfg, view, actions, caps, counts, tone_off, slider, to
         end
         if view.read_display then view.read_display() end
         local sdr = view.hdr == "SDR"
-        if caps.gamma or caps.brightness then
+        if caps.sdr_gamma or caps.sdr_brightness then
             heading("SDR output")
             if sdr then note("Gamma and brightness change the scene while the interface keeps its own settings.")
             elseif view.hdr == "HDR" then warning("SDR gamma and brightness are suspended while the game outputs HDR.")
             else warning("SDR gamma and brightness are suspended until the display mode is detected as SDR.") end
         end
-        if caps.gamma then
-            toggle("Custom SDR gamma", "custom_gamma", "Adjust SDR display gamma.",
-                function() slider("Gamma", "gamma") end, not sdr)
+        if caps.sdr_gamma then
+            toggle("Custom SDR gamma", "custom_sdr_gamma", "Adjust SDR display gamma.",
+                function() slider("Gamma", "sdr_gamma") end, not sdr)
         end
-        if caps.brightness then
-            toggle("Custom SDR brightness", "custom_brightness", "Adjust the darkest and brightest levels of the SDR image.", function()
-                slider("Min brightness", "min_brightness", "Min  %.3f", "Darkest output level. Always stays below Max brightness.")
-                slider("Max brightness", "max_brightness", "Max  %.3f", "Brightest output level. Always stays above Min brightness.")
+        if caps.sdr_brightness then
+            toggle("Custom SDR brightness", "custom_sdr_brightness", "Adjust the darkest and brightest levels of the SDR image.", function()
+                slider("Min brightness", "sdr_min_brightness", "Min  %.3f", "Darkest output level. Always stays below Max brightness.")
+                slider("Max brightness", "sdr_max_brightness", "Max  %.3f", "Brightest output level. Always stays above Min brightness.")
             end, not sdr)
         end
         end_section()
@@ -772,46 +772,46 @@ local function draw_atmosphere(cfg, view, caps, counts, slider, toggle)
         end
 
         local disabled=caps.volumetric_fog and cfg.disable_volumetric_fog
-        if caps.volumetric_fog or caps.volumetric_density or caps.volumetric_light
-            or caps.volumetric_near or caps.volumetric_distance then heading("Volumetric fog") end
+        if caps.volumetric_fog or caps.volumetric_fog_density or caps.volumetric_fog_brightness
+            or caps.volumetric_fog_start_distance or caps.volumetric_fog_draw_distance then heading("Volumetric fog") end
         if caps.volumetric_fog then
             toggle("Disable volumetric fog", "disable_volumetric_fog",
                 "Remove volumetric fog, the haze that fills the air. Distant scenery shows its full color and contrast. The custom volumetric fog options are suspended while this is on.")
         end
-        if caps.volumetric_density then
-            toggle("Custom volumetric fog density", "custom_volumetric_density",
+        if caps.volumetric_fog_density then
+            toggle("Custom volumetric fog density", "custom_volumetric_fog_density",
                 "Multiply the density of the haze that fills the air. 0 clears it, though some local patches of fog can remain.",
-                function() slider("Volumetric density", "volumetric_density", "%.3fx") end, disabled)
+                function() slider("Volumetric density", "volumetric_fog_density", "%.3fx") end, disabled)
         end
-        if caps.volumetric_light then
-            toggle("Custom volumetric fog brightness", "custom_volumetric_light",
+        if caps.volumetric_fog_brightness then
+            toggle("Custom volumetric fog brightness", "custom_volumetric_fog_brightness",
                 "Multiply how much ambient light the fog picks up. Lower values make the haze darker and clearer; higher values make it whiter and milkier.",
-                function() slider("Volumetric brightness", "volumetric_light", "%.3fx") end, disabled)
+                function() slider("Volumetric brightness", "volumetric_fog_brightness", "%.3fx") end, disabled)
         end
-        if caps.volumetric_near then
-            toggle("Custom volumetric fog start distance", "custom_volumetric_near",
+        if caps.volumetric_fog_start_distance then
+            toggle("Custom volumetric fog start distance", "custom_volumetric_fog_start_distance",
                 "Set how far from the camera volumetric fog begins, in game units. Higher values clear the haze around you and in the middle distance; far scenery stays hazy.",
-                function() slider("Near fade", "volumetric_near", "%.1f") end, disabled)
+                function() slider("Near fade", "volumetric_fog_start_distance", "%.1f") end, disabled)
         end
-        if caps.volumetric_distance then
-            toggle("Custom volumetric fog draw distance", "custom_volumetric_distance",
+        if caps.volumetric_fog_draw_distance then
+            toggle("Custom volumetric fog draw distance", "custom_volumetric_fog_draw_distance",
                 "Limit how far from the camera volumetric fog is drawn. Lower values clear the haze over distant scenery; very low values can show a visible edge where the fog ends.",
-                function() slider("Volumetric distance", "volumetric_distance", "%.3fx") end, disabled)
+                function() slider("Volumetric distance", "volumetric_fog_draw_distance", "%.3fx") end, disabled)
         end
 
-        if caps.fog or caps.fog_density or caps.fog_opacity or caps.fog_distance then heading("Height fog") end
-        if caps.fog then toggle("Disable height fog", "disable_fog", "Remove height fog. The custom height fog options are suspended while this is on.") end
-        if caps.fog_density then
-            toggle("Custom height fog density", "custom_fog_density", "Multiply height fog density. A scene with zero fog opacity needs Custom height fog opacity above 0 to show the change.",
-                function() slider("Fog density", "fog_density", "%.3fx") end, caps.fog and cfg.disable_fog)
+        if caps.height_fog or caps.height_fog_density or caps.height_fog_opacity or caps.height_fog_start_distance then heading("Height fog") end
+        if caps.height_fog then toggle("Disable height fog", "disable_height_fog", "Remove height fog. The custom height fog options are suspended while this is on.") end
+        if caps.height_fog_density then
+            toggle("Custom height fog density", "custom_height_fog_density", "Multiply height fog density. A scene with zero fog opacity needs Custom height fog opacity above 0 to show the change.",
+                function() slider("Fog density", "height_fog_density", "%.3fx") end, caps.height_fog and cfg.disable_height_fog)
         end
-        if caps.fog_opacity then
-            toggle("Custom height fog opacity", "custom_fog_opacity", "Limit how opaque height fog can get. 0 is transparent and 1 allows full opacity.",
-                function() slider("Fog opacity", "fog_opacity") end, caps.fog and cfg.disable_fog)
+        if caps.height_fog_opacity then
+            toggle("Custom height fog opacity", "custom_height_fog_opacity", "Limit how opaque height fog can get. 0 is transparent and 1 allows full opacity.",
+                function() slider("Fog opacity", "height_fog_opacity") end, caps.height_fog and cfg.disable_height_fog)
         end
-        if caps.fog_distance then
-            toggle("Custom height fog start distance", "custom_fog_distance", "Set how far from the camera height fog begins, in game units.",
-                function() slider("Fog start distance", "fog_distance", "%.1f") end, caps.fog and cfg.disable_fog)
+        if caps.height_fog_start_distance then
+            toggle("Custom height fog start distance", "custom_height_fog_start_distance", "Set how far from the camera height fog begins, in game units.",
+                function() slider("Fog start distance", "height_fog_start_distance", "%.1f") end, caps.height_fog and cfg.disable_height_fog)
         end
         end_section()
     end
@@ -839,12 +839,13 @@ local function draw_visibility(cfg,view,caps,counts,controls)
     local function group(list)
         for _,c in ipairs(list) do
             if caps[c.cap] then
-                local children=c.cap=="hunter" and self_only or c.cap=="coat" and density or nil
+                local children=c.cap=="hunter" and self_only or c.cap=="fur" and density or nil
                 controls.toggle(c.label,c.key,c.description,children)
             else note(c.label.." is unavailable.") end
         end
     end
     local errors=view.visibility_errors or {}
+    local shadows=view.shadow_errors or {}
     local materials=view.material_errors or {}
     heading("Proximity fade")
     error_message("Scenery fade error",errors.scenery)
@@ -855,7 +856,7 @@ local function draw_visibility(cfg,view,caps,counts,controls)
     group(settings.proximity_controls)
     heading("Dithering")
     error_message("Material dithering error",materials.hook or materials.density or materials.restore or materials.scan or materials.queue or materials.wake)
-    error_message("Shadow cascade error",errors.light_hook or errors.light_start or errors.shadow)
+    error_message("Shadow cascade error",shadows.light_hook or shadows.light_start or shadows.shadow)
     group(settings.dither_controls)
     heading("Gathering glow")
     error_message("Gathering glow error",errors.glow)

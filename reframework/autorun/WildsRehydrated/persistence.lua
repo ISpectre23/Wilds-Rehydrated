@@ -28,6 +28,7 @@ function M.deferred(write,clock)
         delay=seconds
         local now=time()
         deadline=now and now+seconds or nil;previous=now
+        -- Approximate the delay at 60 FPS when the clock is unavailable.
         invalid_frames=0;invalid_limit=math.max(1,math.ceil(seconds*60))
     end
     local function attempt()

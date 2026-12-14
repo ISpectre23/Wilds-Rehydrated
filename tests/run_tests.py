@@ -36,7 +36,13 @@ def main():
     for source in (root / "reframework").rglob("*.lua"):
         lua.compile(source.read_text(encoding="utf-8-sig").encode())
     for source in sorted((root / "tests").glob("test_*.lua")):
-        lua.execute(source.read_bytes(), name=source.name.encode())
+        # Each suite owns its simulated bindings and advances time explicitly.
+        host = LuaRuntime(encoding=None)
+        for key in (b"AUTORUN", b"TEX_HEADER", b"TEX_LENGTH"):
+            host.globals()[key] = lua.globals()[key]
+        host.globals().package.path = lua.globals().package.path
+        host.execute(b"os.clock = function() return 1 end")
+        host.execute(source.read_bytes(), name=source.name.encode())
 
 
 if __name__ == "__main__":

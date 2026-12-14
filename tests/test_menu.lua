@@ -256,12 +256,12 @@ test("failed settings saves have a separate warning",function()
     assert(h.colors["Could not save settings; retrying."]==RED and not h.labels["Error details"])
 end)
 
-test("image and atmosphere capabilities, suspension and counts",function()
+test("Image and Bloom & Fog capabilities, suspension and counts",function()
     local h=boot()
     h.view.caps={contrast=true,exposure=true,tonemapping=true,lens_distortion=true,
-        blurred_luminance=true,bloom_threshold=true,bloom_intensity=true,gamma=true,brightness=true,fog=true}
+        blurred_luminance=true,bloom_threshold=true,bloom_intensity=true,sdr_gamma=true,sdr_brightness=true,height_fog=true}
     h.view.hdr="HDR";h.view.bloom_on=false
-    h.cfg.custom_brightness=true;h.cfg.custom_gamma=true;h.cfg.custom_bloom_intensity=true;h.cfg.custom_contrast=true
+    h.cfg.custom_sdr_brightness=true;h.cfg.custom_sdr_gamma=true;h.cfg.custom_bloom_intensity=true;h.cfg.custom_contrast=true
     h.cfg.disable_lens_distortion=true;h.cfg.custom_local_exposure=true;h.cfg.local_exposure_method="legacy"
     h.draw()
     assert(h.titles.image=="Image  (3 on)" and h.titles.atmosphere=="Bloom & Fog")
@@ -297,27 +297,27 @@ test("local methods and partial exposure capabilities",function()
 end)
 test("slider resets use change and respect the game baseline",function()
     local h=boot()
-    h.view.caps={fog_distance=true,fog_density=true,contrast=true,brightness=true}
+    h.view.caps={height_fog_start_distance=true,height_fog_density=true,contrast=true,sdr_brightness=true}
     h.view.hdr="SDR"
     local c=h.cfg
-    c.custom_fog_distance=true;c.fog_distance=123;c.custom_fog_density=true;c.fog_density=.5
-    c.custom_contrast=true;c.custom_brightness=true;c.max_brightness=.4
+    c.custom_height_fog_start_distance=true;c.height_fog_start_distance=123;c.custom_height_fog_density=true;c.height_fog_density=.5
+    c.custom_contrast=true;c.custom_sdr_brightness=true;c.sdr_max_brightness=.4
     local changed={}
     h.actions.change=function(k,v) changed[k]=v;settings.change(c,k,v) end
-    h.actions.original=function(k) return ({fog_distance=42.25,min_brightness=.5,max_brightness=.9})[k] end
-    h.click["Reset##reset_fog_density"]=true;h.click["Reset##reset_fog_distance"]=true
+    h.actions.original=function(k) return ({height_fog_start_distance=42.25,sdr_min_brightness=.5,sdr_max_brightness=.9})[k] end
+    h.click["Reset##reset_height_fog_density"]=true;h.click["Reset##reset_height_fog_start_distance"]=true
     h.draw()
-    assert(changed.fog_density==1 and changed.fog_distance==42.25 and c.custom_fog_distance)
-    assert(h.controls["Reset##reset_contrast"].disabled and h.controls["Reset##reset_min_brightness"].disabled)
-    c.fog_density=.99999;h.draw()
-    assert(h.controls["Reset##reset_fog_density"].disabled)
-    h.click["Reset##reset_max_brightness"]=true;h.draw();assert(c.max_brightness==.9)
-    h.click["Reset##reset_min_brightness"]=true;h.draw();assert(c.min_brightness==.5)
+    assert(changed.height_fog_density==1 and changed.height_fog_start_distance==42.25 and c.custom_height_fog_start_distance)
+    assert(h.controls["Reset##reset_contrast"].disabled and h.controls["Reset##reset_sdr_min_brightness"].disabled)
+    c.height_fog_density=.99999;h.draw()
+    assert(h.controls["Reset##reset_height_fog_density"].disabled)
+    h.click["Reset##reset_sdr_max_brightness"]=true;h.draw();assert(c.sdr_max_brightness==.9)
+    h.click["Reset##reset_sdr_min_brightness"]=true;h.draw();assert(c.sdr_min_brightness==.5)
 end)
 test("volumetric controls are independent of height fog",function()
     local h=boot()
-    h.view.caps={volumetric_near=true,volumetric_distance=true,volumetric_fog=true,volumetric_density=true,fog=true,fog_opacity=true}
-    h.cfg.disable_volumetric_fog=true;h.cfg.custom_volumetric_density=true
+    h.view.caps={volumetric_fog_start_distance=true,volumetric_fog_draw_distance=true,volumetric_fog=true,volumetric_fog_density=true,height_fog=true,height_fog_opacity=true}
+    h.cfg.disable_volumetric_fog=true;h.cfg.custom_volumetric_fog_density=true
     h.draw()
     assert(h.controls["Custom volumetric fog start distance"].disabled)
     assert(h.controls["Custom volumetric fog draw distance"].disabled)
@@ -327,20 +327,20 @@ end)
 
 test("fog resets ignore local game values outside the global slider ranges",function()
     local h=boot()
-    h.view.caps={fog_distance=true,volumetric_near=true}
-    h.cfg.custom_fog_distance=true;h.cfg.custom_volumetric_near=true
-    h.cfg.fog_distance=123;h.cfg.volumetric_near=12
-    h.actions.original=function(k) return ({fog_distance=-1000,volumetric_near=-30})[k] end
+    h.view.caps={height_fog_start_distance=true,volumetric_fog_start_distance=true}
+    h.cfg.custom_height_fog_start_distance=true;h.cfg.custom_volumetric_fog_start_distance=true
+    h.cfg.height_fog_start_distance=123;h.cfg.volumetric_fog_start_distance=12
+    h.actions.original=function(k) return ({height_fog_start_distance=-1000,volumetric_fog_start_distance=-30})[k] end
     h.draw()
-    assert(h.controls["Reset##reset_fog_distance"].disabled and h.ranges["Fog start distance"][1]==0)
-    assert(h.controls["Reset##reset_volumetric_near"].disabled and h.ranges["Near fade"][1]==-10)
-    assert(h.cfg.fog_distance==123 and h.cfg.volumetric_near==12)
+    assert(h.controls["Reset##reset_height_fog_start_distance"].disabled and h.ranges["Fog start distance"][1]==0)
+    assert(h.controls["Reset##reset_volumetric_fog_start_distance"].disabled and h.ranges["Near fade"][1]==-10)
+    assert(h.cfg.height_fog_start_distance==123 and h.cfg.volumetric_fog_start_distance==12)
 end)
 
 test("density slider reports active edits and the release frame",function()
     local h=boot()
-    h.view.caps={coat=true}
-    h.cfg.disable_fur_dithering=true
+    h.view.caps={fur=true}
+    h.cfg.disable_fur_and_feather_dithering=true
     local active,finished=true,0
     imgui.is_item_active=function()return active end
     h.actions.change=function(k,v,drag)
@@ -354,12 +354,12 @@ test("density slider reports active edits and the release frame",function()
     assert(finished==1)
 end)
 
-test("coat density sliders follow the toggle and reset separately",function()
+test("fur and feather density sliders follow the toggle and reset separately",function()
     local h=boot()
-    h.view.caps={coat=true}
+    h.view.caps={fur=true}
     h.draw()
     assert(not h.controls["Fur density"] and not h.controls["Feather density"])
-    h.cfg.disable_fur_dithering=true
+    h.cfg.disable_fur_and_feather_dithering=true
     h.values["Fur density"]=.5;h.values["Feather density"]=2
     h.draw()
     for _,label in ipairs({"Fur density","Feather density"}) do

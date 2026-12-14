@@ -29,20 +29,22 @@ The work is split between three callbacks:
   3. Configure the LUT adapter after a settings change: check and load the LUTs the selection needs and release the ones it no longer uses.
   4. Pass a Read active LUT request to the adapter, and rebuild the Diagnostics text only when its values change.
   5. Rebuild the catalog view only when the catalog changed, write the settings if a delayed save is due and save the catalog, at most once per second, when it changed.
-- **`BeginRendering`** runs `lut.tick`, then `image.tick` for exposure and SDR output, then `atmosphere.tick` for contrast, tonemapping, local exposure, lens distortion, FXAA, bloom and fog. Then `visibility.tick` updates camera and shadow overrides and `materials.tick` advances mesh discovery. It never reads files or loads resources.
+- **`BeginRendering`** runs `lut.tick`, `exposure.tick`, `display.tick` and `render_properties.tick` in order. Then `visibility.tick`, `shadows.tick` and `materials.tick` share the scene inventory budget. It never reads files or loads resources.
 - **`re.on_draw_ui`** draws the menu. Menu actions change the settings in memory. Saving and deleting a preset write `presets.json` at once; other file and resource work is queued for the frame callback.
 
 Saving the configuration from REFramework processes pending preset requests, writes pending settings and saves the catalog.
 
-When scripts are reset, the LUT adapter restores the game's LUTs first. If that fails, LUT replacement is saved off and the log says to restart the game. Image, atmosphere, visibility and materials restore their changes next, in that order. Then pending presets, settings and the catalog are written, and the log says so if the settings still can't be saved. Keep this order when changing the lifecycle.
+When scripts are reset, the LUT adapter restores the game's LUTs first. If that fails, LUT replacement is saved off and the log says to restart the game. Exposure, display, render properties, visibility, shadows and materials restore their changes next, in that order. Then pending presets, settings and the catalog are written, and the log says so if the settings still can't be saved. Keep this order when changing the lifecycle.
 
 ## Modules
 
 | Module | What it does |
 | --- | --- |
-| `image.lua` | Exposure controller, camera ownership and SDR output. |
-| `atmosphere.lua` | Per-component overrides for tone, render settings, bloom and fog. |
-| `visibility.lua` | Scenery fade, character transparency, camera collision, shadow blending and gathering highlights. |
+| `exposure.lua` | Exposure controller, camera ownership and the EV offset. |
+| `display.lua` | DisplaySettings, SDR/HDR status and SDR output. |
+| `render_properties.lua` | Per-component overrides for tone, render settings, bloom and fog. |
+| `visibility.lua` | Scenery fade, character transparency, camera collision, and gathering highlights. |
+| `shadows.lua` | Light discovery and shadow cascade blending. |
 | `materials.lua` | Deferred mesh discovery and ownership of temporal dithering values. |
 | `settings.lua` | Defaults, validation, LUT path and custom LUT rules, and presets. |
 | `preset_files.lua` | Shared preset filenames, validation, discovery and missing LUT checks. |
@@ -56,15 +58,42 @@ When scripts are reset, the LUT adapter restores the game's LUTs first. If that 
 | `hooks.lua` | Registering hooks on first use and tracking whether they're active. |
 | `managed.lua` | Cached managed-object functions. |
 
+### Menu controls and their owners
+
+`menu.lua` draws each control and its reset button. `settings.lua` defines defaults and limits. `WildsRehydrated.lua` dispatches changes and saves them through `persistence.lua`. The table lists where to follow each change.
+
+| Section | Controls | File |
+|---|---|---|
+| Main | Enable mod | `WildsRehydrated.lua` |
+| Presets | Vanilla, Slot, Load, Clear, Name, Save custom preset, Overwrite custom preset | `WildsRehydrated.lua`, `settings.lua` |
+| Presets | Export preset, Preset file, Refresh preset files, Import to slot, Overwrite slot | `preset_files.lua`, `WildsRehydrated.lua` |
+| LUT Manager | LUT replacement, Replacement LUT | `lut.lua`, `custom_luts.lua` |
+| LUT Manager | Disable LUT replacement on title screen and cutscenes | `lut.lua`, `scene_protection.lua` |
+| LUT Manager | Refresh custom LUTs | `custom_luts.lua`, `WildsRehydrated.lua` |
+| LUT Manager | Use LUT overrides and the replacement for each path | `lut_catalog.lua`, `lut.lua` |
+| LUT Manager | Search LUTs, Show, Slot filter, Clear filters | `menu.lua` |
+| Image | Custom contrast, Disable FXAA, Disable lens distortion | `render_properties.lua` |
+| Image | Custom exposure (EV), Disable Custom exposure on title screen and cutscenes | `exposure.lua`, `scene_protection.lua` |
+| Image | Custom local exposure, Method, Local detail | `render_properties.lua` |
+| Image | Custom SDR gamma, Custom SDR brightness (Min and Max) | `display.lua` |
+| Bloom & Fog | Custom bloom intensity, Custom bloom threshold | `render_properties.lua` |
+| Bloom & Fog | Disable volumetric fog, Custom volumetric fog density, Custom volumetric fog brightness, Custom volumetric fog start distance, Custom volumetric fog draw distance | `render_properties.lua` |
+| Bloom & Fog | Disable height fog, Custom height fog density, Custom height fog opacity, Custom height fog start distance | `render_properties.lua` |
+| Visibility & Glow | Disable scenery fade, Disable hunter fade, Apply only to your hunter, Disable buddy fade, Disable NPC fade, Disable monster fade, Disable gathering glow | `visibility.lua` |
+| Visibility & Glow | Disable hair dithering, Disable fur and feather dithering, Fur density, Feather density | `materials.lua` |
+| Visibility & Glow | Disable shadow cascade dithering | `shadows.lua` |
+| Experimental | Disable tonemapping | `render_properties.lua` |
+| Diagnostics | Read active LUT, Observed LUT paths | `lut.lua`, `WildsRehydrated.lua` |
+
 ## Rules for changing game values
 
 These rules apply to every module that writes to the game. The tests enforce most of them, and REFramework's [best practices](https://refdocs.praydog.com/api/general/best-practices.html) explain why they matter.
 
-- **Own only what you change.** Record the original value before the first write and restore only values the mod wrote. If the game, or another mod, writes a newer value in the meantime, that value wins and stays.
+- **Own only what you change.** Record the original value before the first write and restore only values the mod wrote. If the game, or another mod, writes a newer value in the meantime, that value wins and stays. That includes a value equal to the mod's: when a controller hook sees the game apply it, it becomes the original to restore, even though nothing needs editing. Otherwise turning off a Disable option would turn back on what the game itself had turned off. A readback alone can't tell an equal game value from the mod's, which is one more reason to catch the game's writes at the source.
 - **Check by reading back where the game can reject a value.** The LUT adapter reads each slot back after every write and restoration, and a write only counts once the slot holds what was written. There's one exception, described under LUT replacement: rewriting a replacement the adapter already verified over the same original.
 - **Retry failed restorations.** If a restoration fails, the LUT adapter stops and retries it every second until it succeeds. A restoration that fails during a script reset can't be retried, because the script's state is gone, so it's logged; if the value stays modified, restarting the game restores it.
 - **Off means idle.** A feature that's off, with nothing left to restore or read, does no work. While it's on, read the game's values on every update, because the game can change them at any time, and only write when a value differs from the target.
-- **Keep game objects only where needed, and check them.** The LUT adapter keeps the primary camera, its `via.render.LDRPostProcess` component, the component's color corrector and the original texture holders between frames. Before using them, it checks that the camera and component are still valid and that the component still returns the same corrector. Image and atmosphere retain validated camera components and global fog volumes while tracking overrides. Visibility pins the current camera and collision settings, pending camera requests, known lights and changed character controllers. Materials pins the scan array temporarily, queued sources until inspection or invalidation, and changed meshes until restoration or unload. Other caches only hold type metadata, values derived from settings and resources the mod created itself, such as a loaded custom LUT.
+- **Keep game objects only where needed, and check them.** The LUT adapter keeps the primary camera, its `via.render.LDRPostProcess` component, the component's color corrector and the original texture holders between frames. Before using them, it checks that the camera and component are still valid and that the component still returns the same corrector. Exposure, display and render properties retain validated camera components and global fog volumes while tracking overrides. Visibility pins the current camera and collision settings, pending camera requests and changed character controllers. Shadows tracks known lights. Materials pins the scan array temporarily, queued sources until inspection or invalidation, and changed meshes until restoration or unload. Other caches only hold type metadata, values derived from settings and resources the mod created itself, such as a loaded custom LUT.
 - **Avoid per-frame garbage.** Tables, closures and strings created every frame are the main performance cost in active paths. Reuse handlers and pass current values as arguments.
 - **Scan on a schedule.** The camera's `LDRPostProcess` component is searched at most every 0.25 seconds until found, the HDR mode is read every 0.5 seconds while LUT replacement is on, and failed restorations retry every second. A Read active LUT request searches at once. The custom LUT folder is only scanned on demand.
 
@@ -183,7 +212,7 @@ What the tests cover:
 
 - `test_package_mod.py` runs first and checks the packager with a simulated `luac`, so it doesn't need one installed.
 - The runner then checks each fixture with `custom_luts.check` and compiles every Lua file.
-- The Lua suites cover exposure, display and atmosphere overrides (`test_effects.lua`), visibility and material ownership (`test_visibility.lua`), the LUT adapter and the entry script's startup, preset actions and saves (`test_mechanism.lua`), the menu, saved data and delayed writes, shared preset files and settings validation.
+- Each Lua suite runs in a fresh host with a fixed `os.clock`. Advance time explicitly to test a deadline. `test_exposure.lua`, `test_display.lua` and `test_render_properties.lua` share `render_host.lua`. `test_visibility.lua`, `test_shadows.lua` and `test_materials.lua` share `visibility_host.lua`. `test_lut.lua` covers the adapter and `test_mod.lua` covers startup, preset actions and saves. Both use `lut_host.lua`. The remaining suites cover the menu, saved data and delayed writes, shared preset files and settings validation.
 
 The tests run against a simulated host. They don't measure frame rate and don't prove what the game's renderer does.
 

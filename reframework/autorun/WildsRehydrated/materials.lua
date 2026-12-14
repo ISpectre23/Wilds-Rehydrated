@@ -43,7 +43,7 @@ return function(cfg,view,fail)
         and read and write and awake and game_object and component and sdk.to_managed_object and path and resource) then return api end
     local t=sdk.typeof(mesh)
     if not t then return api end
-    api.caps.hair,api.caps.coat=true,true
+    api.caps.hair,api.caps.fur=true,true
     local stopped,dirty=false,false
     local cache={}
     local function group(name)
@@ -408,9 +408,9 @@ return function(cfg,view,fail)
     local sweep=interval(2)
     function api.tick()
         if mask==0 and not restoring and not retry and
-            (stopped or not cfg.enabled or not (cfg.disable_hair_dithering or cfg.disable_fur_dithering)) then return end
+            (stopped or not cfg.enabled or not (cfg.disable_hair_dithering or cfg.disable_fur_and_feather_dithering)) then return end
         local wanted=not stopped and cfg.enabled and
-            ((cfg.disable_hair_dithering and 1 or 0)|(cfg.disable_fur_dithering and 2 or 0)) or 0
+            ((cfg.disable_hair_dithering and 1 or 0)|(cfg.disable_fur_and_feather_dithering and 2 or 0)) or 0
         if wanted~=mask then
             if wanted&2==0 then
                 changed,again,errors.density=false,false,nil
