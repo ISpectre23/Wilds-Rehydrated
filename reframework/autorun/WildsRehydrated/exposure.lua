@@ -23,7 +23,7 @@ return function(cfg,status,fail,effective,recovered)
     recovered=recovered or function() end
     local api={caps={}}
     local caps=api.caps
-    local has_scene,protected=pcall(protect,bind,managed)
+    local has_scene,protected=pcall(protect,bind,managed,status.scene_cache)
     local valid=method("via.Component","get_Valid()")
     local camera_object=method("via.Component","get_GameObject()")
     local component=method("via.GameObject","getComponent(System.Type)")
@@ -130,7 +130,9 @@ return function(cfg,status,fail,effective,recovered)
             guarded("Restore exposure",restore,state)
         end
     end
+    function api.pending() return component_pending.object~=nil or primary~=nil end
     function api.tick()
+        if not primary and not component_pending.object and (not cfg.enabled or not effective.custom_exposure) then return end
         guarded("Update exposure",update_exposure)
     end
     function api.reset()

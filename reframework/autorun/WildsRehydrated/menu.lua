@@ -337,7 +337,7 @@ local function active_counts(cfg, view)
             c.exposure and cfg.custom_exposure,exposure and cfg.custom_local_exposure,
             c.lens_distortion and cfg.disable_lens_distortion,sdr and c.sdr_gamma and cfg.custom_sdr_gamma,
             sdr and c.sdr_brightness and cfg.custom_sdr_brightness),
-        atmosphere=count(view.bloom_on and c.bloom_intensity and cfg.custom_bloom_intensity,
+        bloom_fog=count(view.bloom_on and c.bloom_intensity and cfg.custom_bloom_intensity,
             view.bloom_on and c.bloom_threshold and cfg.custom_bloom_threshold,height_fog,
             volumetric_fog,not volumetric_fog and c.volumetric_fog_density and cfg.custom_volumetric_fog_density,
             not volumetric_fog and c.volumetric_fog_brightness and cfg.custom_volumetric_fog_brightness,
@@ -609,8 +609,7 @@ local function draw_color(cfg, view, actions, counts, toggle)
             hint("Discover added or removed files. Restart Wilds after replacing a LUT that has already been loaded.", "Refresh custom LUTs")
             imgui.end_disabled()
             if view.library_error then warning(view.library_error) end
-            if not view.scanned then note("Enable LUT replacement to discover custom LUTs.")
-            else
+            if view.scanned then
                 note(("%d custom LUTs discovered"):format(#view.entries))
                 for _, entry in ipairs(view.entries) do
                     note(entry.label); hint(entry.path:sub(#settings.directory+1), entry.label)
@@ -682,6 +681,7 @@ local function draw_color(cfg, view, actions, counts, toggle)
         if lut and lut.restoration_failed then
             warning("LUT restoration is incomplete. Restart the game before updating or uninstalling the mod.")
         end
+        error_message("LUT catalog error", view.catalog_error)
         error_message("LUT replacement error", view.error or lut and lut.error, "Turn LUT replacement off and on to retry.")
         end_section()
     end
@@ -753,8 +753,8 @@ local function draw_image(cfg, view, actions, caps, counts, tone_off, slider, to
 end
 
 -- Bloom and fog ---------------------------------------------------------
-local function draw_atmosphere(cfg, view, caps, counts, slider, toggle)
-    if section("atmosphere", "Bloom & Fog", counts.atmosphere, false) then
+local function draw_bloom_fog(cfg, view, caps, counts, slider, toggle)
+    if section("bloom_fog", "Bloom & Fog", counts.bloom_fog, false) then
         if view.read_bloom then view.read_bloom() end
         local blocked=view.bloom_on~=true
         if caps.bloom_intensity or caps.bloom_threshold then
@@ -901,7 +901,7 @@ function M.draw(cfg, view, actions)
     draw_presets(view, actions, settings.preset_slots)
     draw_color(cfg, view, actions, counts, controls.toggle)
     draw_image(cfg,view,actions,caps,counts,tone_off,controls.slider,controls.toggle)
-    draw_atmosphere(cfg,view,caps,counts,controls.slider,controls.toggle)
+    draw_bloom_fog(cfg,view,caps,counts,controls.slider,controls.toggle)
     draw_visibility(cfg,view,caps,counts,controls)
     draw_advanced(cfg,caps,counts,tone_off,controls.toggle)
     if section("diagnostics", "Diagnostics", nil, false) then

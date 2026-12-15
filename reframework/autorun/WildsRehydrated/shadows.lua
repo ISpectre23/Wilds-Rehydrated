@@ -144,6 +144,7 @@ return function(cfg,view,fail)
         end
         busy=shadows or was_on or next(lights)~=nil
     end
+    function api.pending() return busy end
     function api.reset() stopped=true;api.tick() end
     return api
 end

@@ -12,7 +12,7 @@ end
 
 local settings = require("WildsRehydrated/settings")
 
-return function(catalog)
+return function(catalog, scene)
     local api = {writes = 0, restores = 0, current = {}}
     assert(reframework:get_game_name() == "mhwilds", "Monster Hunter Wilds is required.")
     local _, apply_base = bind("ace.PostEffect.cBaseColorCorrectController",
@@ -42,7 +42,7 @@ return function(catalog)
     local resource_type = assert(sdk.find_type_definition("via.ResourceHolder"))
     assert(holder_type:get_size() == 24 and streaming_type:get_size() == 24 and resource_type:get_size() == 24
         and holder_type:is_a(streaming_type) and streaming_type:is_a(resource_type), "Unexpected texture holder layout.")
-    local has_protection, protected_scene = pcall(scene_protection, bind, managed)
+    local has_protection, protected_scene = pcall(scene_protection, bind, managed, scene)
     api.protection_available = has_protection
     local primary_camera = sdk.get_primary_camera
     local native_singleton = sdk.get_native_singleton
@@ -306,6 +306,10 @@ return function(catalog)
 
     function api.request_observation()
         requested = true
+    end
+
+    function api.pending()
+        return api.restoration_failed or not stopped and (requested or replacing or written_owner ~= nil)
     end
 
     function api.tick()

@@ -99,8 +99,34 @@ return function(cfg,status,fail,effective,recovered)
         if b or lower.last~=nil or upper.last~=nil then guarded("SDR brightness",brightness,b) end
         if not g and not b and overlay.last~=nil then plan(overlay,false);write(overlay) end
     end
+    -- The brightness menu previews edits before it closes. Catch those edits
+    -- and HDR changes on a timer, then check the committed values on close.
+    local interval=require("WildsRehydrated/interval")(.25)
+    local close=method("app.GUIOptionBrightness","onClose()")
+    local dirty,watch=true,false
+    local hook
+    if close and sdk.hook then
+        local function closed(ret)
+            if watch then dirty=true;hook.observe() end
+            return ret
+        end
+        hook=require("WildsRehydrated/hooks")(function() sdk.hook(close,nil,closed) end,
+            function(err) fail("Observe brightness menu",err) end)
+    end
+    function api.changed(key)
+        if not key or key=="enabled" or key:find("sdr_",1,true) then dirty=true end
+    end
+    function api.pending()
+        return sdr_gamma.last~=nil or lower.last~=nil or upper.last~=nil or overlay.last~=nil
+    end
     function api.tick()
-        guarded("SDR gamma",update_display)
+        local wanted=not stopping and cfg.enabled and
+            (caps.sdr_gamma and cfg.custom_sdr_gamma or caps.sdr_brightness and cfg.custom_sdr_brightness)
+        if not wanted and not watch and not api.pending() then return end
+        if wanted and not watch and hook then hook.request(true) end
+        if wanted and not interval.due(dirty or not watch) then return end
+        watch,dirty=wanted,false
+        if not guarded("SDR gamma",update_display) then dirty=true end
     end
     function api.reset()
         stopping=true

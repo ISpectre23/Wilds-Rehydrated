@@ -47,17 +47,39 @@ function M.scan()
     return entries, seen
 end
 
-function M.check(entry)
-    local file = io.open("$natives/STM/" .. entry.path .. settings.suffix, "rb")
-    if not file then return false, "The file is missing or unreadable. Check the custom LUT folder and refresh." end
+local function inspect(entry)
+    local opened, file = pcall(io.open, "$natives/STM/" .. entry.path .. settings.suffix, "rb")
+    if not opened or not file then return false, "The file is missing or unreadable. Check the custom LUT folder and refresh." end
     local ok, valid = pcall(function()
         local header = file:read(108)
         local length = file:seek("end")
         return length and M.validate(header, length)
     end)
-    file:close()
-    if ok and valid then return true end
+    local closed, result, err = pcall(file.close, file)
+    if ok and valid and closed and result ~= false and not err then return true end
     return false, "The file is not a supported Wilds 33 x 33 x 33 TEX. Replace it with a valid export and refresh."
+end
+
+-- A successful scan replaces the entries, including any failed checks.
+function M.check(entry)
+    if entry.valid == nil then entry.valid, entry.error = inspect(entry) end
+    return entry.valid, entry.error
+end
+
+-- Keep saved choices ready even while replacement is off. An override may
+-- refer to the same file as the global choice or another game path.
+function M.pending_checks(cfg, indexed)
+    local queue, seen
+    local function add(id)
+        local entry = indexed[id]
+        if not entry or entry.valid ~= nil or (seen and seen[id]) then return end
+        if not queue then queue, seen = {next = 1}, {} end
+        seen[id] = true
+        queue[#queue+1] = entry
+    end
+    add(cfg.replacement_lut)
+    for _, id in pairs(cfg.lut_overrides) do add(id) end
+    return queue
 end
 
 return M

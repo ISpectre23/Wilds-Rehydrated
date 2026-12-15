@@ -1,20 +1,12 @@
 -- Settings and persistence --------------------------------------------------
 local NAME = "Wilds Rehydrated"
-local VERSION = "6.0.0-preview.14"
+local VERSION = "6.0.0-preview.18"
 local settings = require("WildsRehydrated/settings")
 local preset_files = require("WildsRehydrated/preset_files")
 local persistence = require("WildsRehydrated/persistence")
 local menu = require("WildsRehydrated/menu")
 menu.init_title_font()
 local custom = require("WildsRehydrated/custom_luts")
-local catalog = require("WildsRehydrated/lut_catalog")()
-local cfg = persistence.load("settings", settings.sanitize)
-local ready, lut = pcall(function() return require("WildsRehydrated/lut")(catalog) end)
-local view = {ready = ready, entries = {}, indexed = {}, history = "No LUT paths observed."}
-if ready then view.lut = lut else view.error = tostring(lut) end
-local refresh, configure, diagnose = cfg.enabled and cfg.lut_enabled, true, false
-local actions = {}
-local status = view
 local reported = {}
 local function fail(key, err)
     local message = key .. ": " .. tostring(err)
@@ -24,6 +16,16 @@ local function fail(key, err)
     end
 end
 
+local catalog = require("WildsRehydrated/lut_catalog")(fail)
+local cfg = persistence.load("settings", settings.sanitize, fail)
+local scene = {}
+local ready, lut = pcall(function() return require("WildsRehydrated/lut")(catalog, scene) end)
+local view = {scene_cache = scene, ready = ready, entries = {}, indexed = {}, history = "No LUT paths observed."}
+if ready then view.lut = lut else view.error = tostring(lut) end
+local refresh, configure, diagnose = true, true, false
+local checks, selection_changed
+local actions = {}
+local status = view
 if not ready then fail("Load LUT adapter",view.error) end
 
 -- Visual controls -----------------------------------------------------------
@@ -68,17 +70,42 @@ local materials=load_effect("materials")
 local function run(key,fn)
     local ok,err=pcall(fn)
     if ok then recovered(key) else feature_error(key,err) end
+    return ok
+end
+
+-- Recompute the idle gate on edits, including whole presets. Let each owner
+-- finish its own deferred restores before putting the render callback to sleep.
+local function active()
+    if not cfg.enabled then return false end
+    if cfg.lut_enabled then return true end
+    for key,value in pairs(cfg) do
+        if value==true and (key:find("^custom_") or key:find("^disable_")) then return true end
+    end
+    return false
+end
+local armed=active()
+local running=armed
+local function pending(module)
+    return module.pending and module.pending()
 end
 local function render()
+    view.visibility_inventory=false
+    if not running then return end
     if ready then lut.tick() end
     exposure.tick()
+    -- The exposure hook and both render updates share one camera decision.
+    scene.checked=false
     display.tick()
-    run("Render properties",render_properties.tick)
+    local properties_ok=run("Render properties",render_properties.tick)
     -- Characters, lights and meshes take turns querying the scene.
-    view.visibility_inventory=false
-    run("Visibility",visibility.tick)
-    run("Shadows",shadows.tick)
-    run("Materials",materials.tick)
+    local visibility_ok=run("Visibility",visibility.tick)
+    local shadows_ok=run("Shadows",shadows.tick)
+    local materials_ok=run("Materials",materials.tick)
+    if not armed then
+        running=not (properties_ok and visibility_ok and shadows_ok and materials_ok)
+            or (ready and pending(lut)) or pending(exposure) or pending(display) or pending(render_properties)
+            or pending(visibility) or pending(shadows) or pending(materials)
+    end
 end
 
 local settings_save = persistence.deferred(function()
@@ -95,7 +122,7 @@ local function serialize_slots(candidate)
     for i=1,settings.preset_slots do if candidate[i] then serializable[tostring(i)]=candidate[i] end end
     return serializable
 end
-local slots = persistence.load("presets", settings.sanitize_slots)
+local slots = persistence.load("presets", settings.sanitize_slots, fail)
 local function write_slots(candidate, operation)
     local serializable=serialize_slots(candidate)
     local ok,result=pcall(json.dump_file,PRESETS,serializable)
@@ -161,12 +188,17 @@ local function process_preset_files()
 end
 
 view.version, view.preset_files = VERSION, preset_view
-local function changed(key,active)
-    if materials.density_changed then materials.density_changed(key,active) end
+local function changed(key,dragging)
+    armed=active()
+    running=armed or running
+    if display.changed then display.changed(key) end
+    if render_properties.changed then render_properties.changed(key) end
+    if materials.density_changed then materials.density_changed(key,dragging) end
     if not key or key=="enabled" or key=="lut_enabled" or key=="use_lut_overrides"
         or key=="preserve_cinematic_lut" or key=="replacement_lut" or key=="lut_overrides" then
         configure = true
     end
+    if not key or key=="replacement_lut" or key=="lut_overrides" then selection_changed=true end
     settings_save.mark()
     status.notice, status.notice_error = nil, false
 end
@@ -191,7 +223,6 @@ function actions.finish_density()
 end
 function actions.change(key,value,active)
     if not settings.change(cfg,key,value) then return end
-    if (key=="enabled" or key=="lut_enabled") and cfg.enabled and cfg.lut_enabled then refresh=true end
     changed(key,active)
 end
 function actions.refresh_custom_luts()
@@ -201,7 +232,7 @@ function actions.diagnose()
     diagnose = true
 end
 function actions.refresh_preset_files()
-    if preset_view.available then refresh_requested=true;preset_pending=true;refresh=true end
+    if preset_view.available then refresh_requested=true;preset_pending=true end
 end
 function actions.export_slot(index)
     if slots[index] then export_request=slots[index];preset_pending=true end
@@ -221,7 +252,6 @@ end
 function actions.load_slot(index)
     if not slots[index] then return end
     settings.apply_preset(cfg,slots[index].settings);changed()
-    refresh=cfg.enabled and cfg.lut_enabled
     status.notice=slots[index].name.." applied."
     status.notice_error=false
 end
@@ -237,17 +267,33 @@ view.diagnostic = grading
 function view.rewrite_status() return ready and lut.rewrite_status() or "" end
 
 re.on_frame(function()
+    if not running and not (configure or refresh or checks or diagnose or preset_pending or settings_save.pending()
+        or catalog.pending() or not catalog_entries or ready and (lut.error~=last_error or lut.observation~=last_observation
+            or lut.restores~=last_restores or lut.writes~=last_writes)) then return end
     if preset_pending then process_preset_files() end
+    local scanning = refresh
     if refresh then
         refresh = false
         local ok, entries, indexed = pcall(custom.scan)
         if ok then
             view.entries, view.indexed, view.scanned, view.library_error = entries, indexed, true, nil
+            selection_changed = true
         else
             view.library_error = "Could not read the custom LUT folder. Press Refresh custom LUTs to retry."
         end
     end
-    if configure and ready then
+    if selection_changed then
+        selection_changed = false
+        checks = custom.pending_checks(cfg, view.indexed)
+    end
+    -- Keep file reads off the scan frame. Never delay turning replacement off.
+    if checks and not scanning then
+        custom.check(checks[checks.next])
+        checks.next = checks.next + 1
+        if checks.next > #checks then checks = nil end
+    end
+    if not ready then configure,diagnose=false,false end
+    if configure and not (checks and cfg.enabled and cfg.lut_enabled) then
         configure = false
         local ok, err = pcall(lut.configure, cfg, view.indexed, custom.check)
         if not ok then
@@ -255,7 +301,11 @@ re.on_frame(function()
             lut.stop()
         end
     end
-    if diagnose and ready then diagnose = false; lut.request_observation() end
+    if diagnose then
+        diagnose = false
+        if ready then lut.request_observation(); running=true end
+    end
+    if ready and lut.restoration_failed then running=true end
     if ready and (lut.observation ~= last_observation or lut.writes ~= last_writes
         or lut.restores ~= last_restores or lut.error ~= last_error) then
         if lut.error then fail("LUT replacement",lut.error) end
@@ -282,7 +332,7 @@ re.on_frame(function()
         view.history = #lines > 0 and table.concat(lines, "\n") or "No LUT paths observed."
     end
     settings_save.tick()
-    if catalog_interval.due() then catalog.save() end
+    if catalog.pending() and catalog_interval.due() then catalog.save() end
 end)
 
 local function save()
@@ -296,6 +346,7 @@ function view.read_display() run("Read display mode",display.refresh_status) end
 function view.read_bloom() run("Read bloom",render_properties.refresh_status) end
 re.on_draw_ui(function()
     view.slots = slots
+    view.catalog_error = catalog.error
     menu.draw(cfg, view, actions)
 end)
 re.on_config_save(save)

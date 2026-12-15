@@ -195,7 +195,7 @@ test("theme and title are scoped and the root can remain closed",function()
     assert(#h.style_colors==15 and #h.style_vars==7 and #h.rules>=4)
     assert(h.font_loads[1].path=="WildsRehydrated/WildsRehydratedTitle.ttf" and h.font_pushes[1]==26)
     assert(h.colors["Wilds Rehydrated"]==ACCENT and h.colors["GLOBAL REPLACEMENT"]==ACCENT)
-    assert(table.concat(h.headers,",")=="presets,color,image,atmosphere,visibility,advanced,diagnostics")
+    assert(table.concat(h.headers,",")=="presets,color,image,bloom_fog,visibility,advanced,diagnostics")
     assert(h.defaults.presets==false and h.defaults.color==false and h.defaults.diagnostics==false)
     h=boot({closed=true,full_api=true})
     h.draw()
@@ -249,6 +249,27 @@ test("counter, slot filter and missing labels respect current state",function()
     assert(h.titles.color=="LUT Manager" and h.controls["LUT replacement"].disabled)
 end)
 
+test("the library reports scan errors independently of LUT replacement",function()
+    local h=boot()
+    h.view.library_error="Could not read the custom LUT folder."
+    h.draw()
+    assert(h.labels["Refresh custom LUTs"] and h.colors[h.view.library_error]==RED)
+    assert(not h.labels["Enable LUT replacement to discover custom LUTs."])
+    assert(not h.labels["0 custom LUTs discovered"])
+    h.view.scanned=true;h.view.library_error=nil;h.draw()
+    assert(h.labels["0 custom LUTs discovered"])
+end)
+
+test("catalog errors stay visible with replacement off and clear after recovery",function()
+    local h=boot()
+    h.view.catalog_error="Catalog unavailable."
+    local title="LUT catalog error. See Error details for more information."
+    h.draw()
+    assert(h.colors[title]==RED and h.labels["Error details"])
+    h.labels={};h.view.catalog_error=nil;h.draw()
+    assert(not h.labels[title])
+end)
+
 test("failed settings saves have a separate warning",function()
     local h=boot()
     h.view.save_error=true
@@ -264,13 +285,13 @@ test("Image and Bloom & Fog capabilities, suspension and counts",function()
     h.cfg.custom_sdr_brightness=true;h.cfg.custom_sdr_gamma=true;h.cfg.custom_bloom_intensity=true;h.cfg.custom_contrast=true
     h.cfg.disable_lens_distortion=true;h.cfg.custom_local_exposure=true;h.cfg.local_exposure_method="legacy"
     h.draw()
-    assert(h.titles.image=="Image  (3 on)" and h.titles.atmosphere=="Bloom & Fog")
+    assert(h.titles.image=="Image  (3 on)" and h.titles.bloom_fog=="Bloom & Fog")
     assert(h.controls["Custom SDR gamma"].disabled and h.controls["Custom bloom intensity"].disabled)
     assert(not h.controls["Custom height fog opacity"] and not h.controls["Disable FXAA"])
     assert(h.controls["Disable lens distortion"] and h.controls["Custom local exposure"])
     h.view.bloom_on=true;h.view.hdr="SDR";h.cfg.disable_tonemapping=true
     h.draw()
-    assert(h.titles.advanced=="Experimental  (1 on)" and h.titles.atmosphere=="Bloom & Fog  (1 on)")
+    assert(h.titles.advanced=="Experimental  (1 on)" and h.titles.bloom_fog=="Bloom & Fog  (1 on)")
     assert(h.controls["Custom contrast"].disabled and not h.controls["Custom exposure (EV)"].disabled)
     local empty=boot()
     empty.view.caps={}
@@ -322,7 +343,7 @@ test("volumetric controls are independent of height fog",function()
     assert(h.controls["Custom volumetric fog start distance"].disabled)
     assert(h.controls["Custom volumetric fog draw distance"].disabled)
     assert(h.controls["Custom volumetric fog density"].disabled and not h.controls["Custom height fog opacity"].disabled)
-    assert(h.titles.atmosphere=="Bloom & Fog  (1 on)" and not h.controls["Exposure mode"])
+    assert(h.titles.bloom_fog=="Bloom & Fog  (1 on)" and not h.controls["Exposure mode"])
 end)
 
 test("fog resets ignore local game values outside the global slider ranges",function()
@@ -438,4 +459,27 @@ test("reset keeps the gap on the left and the arrowhead symmetric at different s
             assert(h.caps[i].center==h.points[2*i-2] and close(h.caps[i].r/scale,1.2))
         end
     end
+end)
+test("every menu binding points to a validated setting",function()
+    local file=assert(io.open("reframework/autorun/WildsRehydrated/menu.lua","rb"))
+    local source=file:read("a")
+    file:close()
+    local defaults=settings.defaults()
+    local seen={}
+    local function binding(key)
+        assert(defaults[key]~=nil,"Unknown menu setting: "..key)
+        seen[key]=true
+    end
+    for _,helper in ipairs({"toggle","slider","checkbox"}) do
+        for key in source:gmatch(helper..'%s*%(%s*[^,\n]+,%s*"([%w_]+)"') do
+            binding(key)
+            if helper=="slider" then assert(settings.ranges[key],key) end
+        end
+    end
+    for key in source:gmatch('actions%.change%s*%(%s*"([%w_]+)"') do binding(key) end
+    for key in source:gmatch('cfg%.([%w_]+)') do assert(defaults[key]~=nil,key) end
+    for _,group in ipairs({settings.proximity_controls,settings.dither_controls}) do
+        for _,option in ipairs(group) do binding(option.key) end
+    end
+    for key in pairs(defaults) do assert(seen[key],"Missing menu binding: "..key) end
 end)

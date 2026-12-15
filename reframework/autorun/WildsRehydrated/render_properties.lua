@@ -12,9 +12,10 @@ return function(cfg,status,fail,effective,recovered)
         end
         return a==b
     end
+    local retry=false
     local function guarded(key,fn,...)
         local ok,err=pcall(fn,...)
-        if ok then recovered(key) else fail(key,err) end
+        if ok then recovered(key) else retry=true;fail(key,err) end
         return ok
     end
     local camera_object=method(td("via.Component"),"get_GameObject()")
@@ -69,25 +70,25 @@ return function(cfg,status,fail,effective,recovered)
     end
     local function read(c,object)
         local value=c.get:call(object)
-        if c.kind=="near" then value=value.x end
+        local vector
+        if c.kind=="near" then vector=value;value=value.x end
         if not valid(c,value) then error(c.property.." getter returned an invalid value") end
-        return value
+        return value,vector
     end
-    local function write(c,object,value)
+    local function write(c,object,value,pair)
         if not valid(c,value) then error("Invalid target for "..c.property) end
         if c.kind=="number" and c.mode~="fxaa" then value=value+0.0 end
         if c.kind=="near" then
             -- Preserve the current falloff in the second coordinate.
-            local pair=c.get:call(object)
             pair.x=value+0.0
             c.set:call(object,pair)
         else c.set:call(object,value) end
         if not same(read(c,object),value) then error(c.property.." readback mismatch") end
     end
     local function restore(c,object,state)
-        if c.group=="render" or valid_component:call(object) then
-            local current=read(c,object)
-            if same(current,state.last) and not same(current,state.before) then write(c,object,state.before) end
+        if not state.fresh and (c.group=="render" or valid_component:call(object)) then
+            local current,pair=read(c,object)
+            if same(current,state.last) and not same(current,state.before) then write(c,object,state.before,pair) end
         end
         c.states[object]=nil
     end
@@ -116,10 +117,10 @@ return function(cfg,status,fail,effective,recovered)
         return false
     end
     local function apply_control(c,object)
-        local current=read(c,object)
+        local current,pair=read(c,object)
         local state=c.states[object]
         local before=current
-        if state and same(current,state.last) then before=state.before end
+        if state and not state.fresh and same(current,state.last) then before=state.before end
         local value=false
         -- Only split the combined mode. Never turn temporal AA on for other modes.
         if c.mode=="fxaa" then
@@ -127,37 +128,52 @@ return function(cfg,status,fail,effective,recovered)
             value=1
         else value=desired(c,before) end
         if same(current,value) then
-            if state and not same(current,state.last) then c.states[object]=nil end
+            if state then
+                if same(before,value) then c.states[object]=nil else state.fresh=false end
+            end
             return
         end
         if not state then state={};c.states[object]=state end
-        state.before,state.last=before,value
-        local ok,err=pcall(write,c,object,value)
+        state.before,state.last,state.fresh=before,value,false
+        local ok,err=pcall(write,c,object,value,pair)
         if not ok then
             if same(read(c,object),current) then state.last=current end
             error(err)
         end
     end
     local camera,go,checked
-    local cached={}
+    local epoch_mask=0x0fffffff
+    local cached,epoch={},{}
+    local function set_component(group,object)
+        if cached[group]~=object then
+            cached[group]=object
+            epoch[group]=((epoch[group] or 0)+1) & epoch_mask
+        end
+    end
     local function discover(group)
         if group=="render" then return render_get:call(nil) end
         if not checked then
             checked=true
             local current=sdk.get_primary_camera()
             if camera~=current then
-                cached.tone,cached.bloom,cached.height_fog,cached.volumetric_fog=nil,nil,nil,nil
+                set_component("tone",nil)
+                set_component("bloom",nil)
+                set_component("height_fog",nil)
+                set_component("volumetric_fog",nil)
                 camera=current
             end
         end
         local previous=cached[group]
-        if previous and valid_component:call(previous) then return previous end
+        if previous then
+            if valid_component:call(previous) then return previous end
+            set_component(group,nil)
+        end
         if not go then
             if camera and valid_component:call(camera) then go=camera_object:call(camera) end
         end
         if go then
             local object=get_component:call(go,runtime[group])
-            if object and valid_component:call(object) then cached[group]=object;return object end
+            if object and valid_component:call(object) then set_component(group,object);return object end
         end
     end
     -- Menu reads must not reuse a component from the previous camera.
@@ -175,14 +191,16 @@ return function(cfg,status,fail,effective,recovered)
         if not obj or not valid_component:call(obj) then return end
         local value=read(c,obj)
         local state=c.states[obj]
-        if state and same(value,state.last) then return state.before end
+        if state and not state.fresh and same(value,state.last) then return state.before end
         return value
     end
     -- Controllers can be silent for an entire scene. Apply edits immediately
     -- to live components, and intercept later controller refreshes at the source.
     local managed=require("WildsRehydrated/managed")
     local defer=require("WildsRehydrated/hooks")
-    local scan=require("WildsRehydrated/interval")(.75)
+    local check_options=require("WildsRehydrated/interval")(.25)
+    local dirty,graphics=true,false
+    local needs_inventory=false
     local current=method(td("via.SceneManager"),"get_CurrentScene")
     local find=method(td("via.Scene"),"findComponents(System.Type)")
     local kind=method(types.fog_volume,"get_VolumeType")
@@ -194,28 +212,47 @@ return function(cfg,status,fail,effective,recovered)
         if current:is_static() then scene=current:call(nil)
         else scene=current:call(sdk.get_native_singleton("via.SceneManager")) end
         local array=scene and find:call(scene,runtime.fog_volume)
+        needs_inventory=not array
+        if not array then return end
         local found={}
-        if array then
-            for _,o in ipairs(array:get_elements()) do
-                if valid_component:call(o) and kind:call(o)==0 then found[o]=true end
-            end
+        for _,o in ipairs(array:get_elements()) do
+            if valid_component:call(o) and kind:call(o)==0 then found[o]=true end
         end
         live=found
     end
     local function update_density(c,wanted)
-        if wanted and scan.due(not scanning) then guarded("Find global fog volumes",inventory) end
+        if wanted and (needs_inventory or not scanning) then
+            if not guarded("Find global fog volumes",inventory) then needs_inventory=true end
+            c.dirty=true
+        end
         if scanning and not wanted then live={} end
         scanning=wanted
         for o,state in pairs(c.states) do
-            if not live[o] then guarded(c.restore_key,restore,c,o,state) end
+            if live[o]==nil then guarded(c.restore_key,restore,c,o,state) end
         end
         for o in pairs(live) do
             if not valid_component:call(o) or kind:call(o)~=0 then
                 live[o]=nil
                 if c.states[o] then guarded(c.restore_key,restore,c,o,c.states[o]) end
-            elseif enabled:call(o) then guarded(c.apply_key,apply_control,c,o)
-            elseif c.states[o] then guarded(c.restore_key,restore,c,o,c.states[o]) end
+            else
+                local on=enabled:call(o)
+                -- The sky refreshes its density outside the camera controller.
+                -- Read just the enabled globals before rendering each frame.
+                if on then guarded(c.apply_key,apply_control,c,o)
+                elseif not on and c.states[o] then guarded(c.restore_key,restore,c,o,c.states[o]) end
+                live[o]=on
+            end
         end
+    end
+    -- A controller can leave individual fields untouched or use their current
+    -- values as inputs. Restore only values that we still own. A verified
+    -- handoff makes even an unchanged result a valid new baseline.
+    local function handoff(c,object,state)
+        local current,pair=read(c,object)
+        if same(current,state.last) and not same(current,state.before) then
+            write(c,object,state.before,pair)
+        end
+        state.fresh=true
     end
     local function controller(group,name,prefix)
         local owner=td("ace.PostEffect."..name.."Controller")
@@ -231,53 +268,82 @@ return function(cfg,status,fail,effective,recovered)
         local job
         local function undo(e)
             local p=e.param
-            if same(read(e,p),e.last) then write(e,p,e.before) end
+            local value,pair=read(e,p)
+            if same(value,e.last) then write(e,p,e.before,pair) end
             e.param=nil
         end
-        local function finish(s)
-            for _,e in ipairs(s) do
-                if e.param then
-                    local c=e.control
-                    local ok,err=pcall(undo,e)
-                    if not ok then
-                        c.pending=e
-                        fail(e.source_key,err)
-                    else recovered(e.source_key) end
-                end
+        local function record(e)
+            local c,o=e.control,e.target
+            if not valid_component:call(o) then return end
+            if not same(read(c,o),e.last) then c.dirty=true;return end
+            if same(e.before,e.last) then
+                -- A game write can agree with our override and supersede it.
+                c.states[o]=nil
+            else
+                local state=c.states[o]
+                if not state then state={};c.states[o]=state end
+                state.before,state.last,state.fresh=e.before,e.last,false
             end
-            for _,e in ipairs(s) do
-                local c=e.control
-                if valid_component:call(e.target) and same(read(c,e.target),e.last) then
-                    c.states[e.target]={before=e.before,last=e.last}
-                end
+        end
+        local function finish(e)
+            while e do
+                local c,next_edit=e.control,e.next
+                e.next=nil
+                if e.param and not guarded(e.source_key,undo,e) then c.pending=e end
+                if not guarded(finish_key,record,e) then c.dirty=true end
+                e.target=nil
+                if not e.param then c.spare=e end
+                e=next_edit
             end
             job.observe()
         end
         local function prepare(args,storage)
             local ctrl=sdk.to_managed_object(args[2])
-            if not ctrl or count:get_data(ctrl)~=1 then return end
+            if not ctrl then return end
+            local n=count:get_data(ctrl)
+            if not n or n==0 then return end
             local targets=list:get_data(ctrl)
             if not targets then return end
             if not list_item then list_item=assert(managed.get_type_definition(targets):get_method("get_Item(System.Int32)")) end
+            if n>1 then
+                -- A shared parameter must not change unrelated cameras or local
+                -- volumes. Reconcile only the actual recipients after the call.
+                for i=0,n-1 do
+                    local o=list_item:call(targets,i)
+                    if o and valid_component:call(o) then
+                        if fog_volume and kind:call(o)==0 and live[o]==nil then live[o]=false end
+                        for _,c in ipairs(items) do
+                            local state=c.states[o]
+                            if state and not state.fresh then guarded(c.restore_key,handoff,c,o,state) end
+                            c.dirty=true
+                        end
+                    end
+                end
+                return
+            end
             local o=list_item:call(targets,0)
             if not o or not valid_component:call(o) then return end
             if fog_volume then
-                if not live[o] or kind:call(o)~=0 then return end
+                if kind:call(o)~=0 or not enabled:call(o) then return end
+                live[o]=true
             elseif o~=cached.volumetric_fog then return end
             local p=sdk.to_managed_object(args[3])
             if not p then return end
-            local edits
             for _,c in ipairs(items) do
                 if active(c) and not c.pending then
-                    local e=c.source
-                    local original=read(e,p)
+                    local source=c.source
+                    local original,pair=read(source,p)
                     local goal=desired(c,original)
-                    if not same(original,goal) then
-                        if not edits then edits={};storage.wilds_fog=edits end
-                        local change={param=p,target=o,control=c,before=original,last=goal,
-                            get=e.get,set=e.set,kind=e.kind,property=e.property,source_key=e.source_key}
-                        edits[#edits+1]=change
-                        write(change,p,goal)
+                    local edit=not same(original,goal)
+                    if edit or c.states[o] then
+                        -- Reuse only completed edits. A nested call owns a separate
+                        -- record until its matching post-hook has returned.
+                        local e=c.spare or {control=c,get=source.get,set=source.set,
+                            kind=c.kind,property=c.property,source_key=source.source_key}
+                        c.spare=nil
+                        e.target,e.before,e.last,e.next=o,original,goal,storage.wilds_fog
+                        storage.wilds_fog=e
+                        if edit then e.param=p;write(e,p,goal,pair) end
                     end
                 end
             end
@@ -290,7 +356,7 @@ return function(cfg,status,fail,effective,recovered)
             local storage=thread.get_hook_storage()
             local edits=storage.wilds_fog
             storage.wilds_fog=nil
-            if edits then guarded(finish_key,finish,edits) end
+            if edits then finish(edits) end
             return ret
         end
         job=defer(function() sdk.hook(apply,pre,post) end,function(err) fail("Install "..group,err) end)
@@ -310,7 +376,7 @@ return function(cfg,status,fail,effective,recovered)
         return function(reset)
             wanted=false
             for _,c in ipairs(items) do
-                if c.pending and guarded(c.source.source_key,undo,c.pending) then c.pending=nil end
+                if c.pending and guarded(c.source.source_key,undo,c.pending) then c.spare,c.pending=c.pending,nil end
                 if not reset and active(c) then wanted=true end
             end
             job.request(wanted)
@@ -318,36 +384,220 @@ return function(cfg,status,fail,effective,recovered)
     end
     local fog_hook=controller("volumetric_fog","cVolumetricFogControl","VFogControl")
     local density_hook=controller("fog_volume","cVolumetricFog","VolumetricFog")
-    local function update(reset)
-        fog_hook(reset)
-        density_hook(reset)
-        objects.volumetric_fog=nil
-        checked,go=false,nil
-        objects.tone,objects.bloom,objects.height_fog,objects.render=nil,nil,nil,nil
-        if not reset and cfg.enabled and (effective.custom_bloom_intensity or effective.custom_bloom_threshold) then
-            guarded("Read bloom",api.refresh_status)
-        end
+    -- The camera can have several writers. Only the outermost call for each
+    -- property may put the override back before returning to the renderer.
+    local by_id,observers={},{}
+    local open_calls,generation,late_calls=0,0,0
+    local function recover_observers()
+        -- A missing post must not suppress the next writer. A late post can
+        -- still finish its own call, but cannot unwind a newer generation.
+        late_calls=open_calls
+        if open_calls==0 then return end
+        open_calls,generation=0,generation+1
         for _,c in ipairs(controls) do
-            if c.group=="fog_volume" then
-                update_density(c,not reset and c.available and active(c))
-            else
-            local object
-            if not reset and c.available and active(c) then
-                if objects[c.group]==nil then
-                    local ok,value=pcall(discover,c.group)
-                    if not ok then fail(c.apply_key,value) end
-                    objects[c.group]=ok and value or false
-                end
-                object=objects[c.group]
-            end
-            for old,state in pairs(c.states) do
-                if old~=object then guarded(c.restore_key,restore,c,old,state) end
-            end
-            if object then guarded(c.apply_key,apply_control,c,object) end
-            end
+            if c.depth and c.depth>0 then c.depth,c.dirty=0,true end
         end
     end
-    function api.tick() update(false) end
+    for _,c in ipairs(controls) do by_id[c.id]=c end
+    local function observe(name,prefix,...)
+        local owner=td("ace.PostEffect.c"..name.."Controller")
+        local apply=method(owner,"applyToComponent")
+        local count=owner and owner.get_field and owner:get_field("_"..prefix.."Count")
+        local list=owner and owner.get_field and owner:get_field("_"..prefix.."s")
+        local items={...}
+        assert(#items<=7,"Too many properties for the controller mask")
+        for i,id in ipairs(items) do items[i]=by_id[id] end
+        local group=items[1].group
+        local job,item,wanted
+        local key="Observe "..name
+        local function incoming(args)
+            local target=cached[group]
+            if not target then return end
+            local ctrl=sdk.to_managed_object(args[2])
+            local n=ctrl and count:get_data(ctrl)
+            if not n or n==0 then return end
+            local objects=list:get_data(ctrl)
+            if not objects then return end
+            if not item then item=assert(managed.get_type_definition(objects):get_method("get_Item(System.Int32)")) end
+            for i=0,n-1 do
+                if item:call(objects,i)==target then
+                    if not valid_component:call(target) then return end
+                    -- Keep a single integer in the call's storage. The low byte
+                    -- selects controls, followed by the component epoch and
+                    -- the nesting generation, 28 bits each.
+                    local storage=thread.get_hook_storage()
+                    local token=(generation << 36) | (epoch[group] << 8)
+                    open_calls=open_calls+1
+                    local mask=0
+                    for index,c in ipairs(items) do
+                        if c.on then
+                            mask=mask | (1 << index)
+                            c.depth=(c.depth or 0)+1
+                            local state=c.states[target]
+                            if state and not state.fresh then
+                                guarded(c.restore_key,handoff,c,target,state)
+                            end
+                        end
+                    end
+                    storage.wilds_observer=token | mask
+                    return
+                end
+            end
+        end
+        local function pre(args)
+            if wanted and cfg.enabled then guarded(key,incoming,args) end
+        end
+        local function finish(token)
+            local mask,started=token & 0xff,token >> 36
+            -- Unwind exactly what this call entered, even if a toggle changed.
+            if started==(generation & epoch_mask) then
+                open_calls=open_calls-1
+                for index,c in ipairs(items) do
+                    if mask & (1 << index)~=0 then c.depth=c.depth-1 end
+                end
+            elseif started==((generation-1) & epoch_mask) and late_calls>0 then
+                late_calls=late_calls-1
+            end
+            local target=cached[group]
+            if ((token >> 8) & epoch_mask)~=epoch[group] or not target or not wanted
+                or not cfg.enabled or not valid_component:call(target) then return end
+            for index,c in ipairs(items) do
+                if mask & (1 << index)~=0 and c.on and c.depth==0 then guarded(c.apply_key,apply_control,c,target) end
+            end
+            job.observe()
+        end
+        local function post(ret)
+            if open_calls==0 and late_calls==0 then return ret end
+            local storage=thread.get_hook_storage()
+            local token=storage.wilds_observer
+            if token then
+                storage.wilds_observer=nil
+                guarded(key,finish,token)
+            end
+            return ret
+        end
+        if apply and count and list and sdk.hook and thread and thread.get_hook_storage then
+            job=defer(function() sdk.hook(apply,pre,post) end,function(err) fail(key,err) end)
+        end
+        observers[#observers+1]=function()
+            wanted=false
+            for _,c in ipairs(items) do
+                if c.on then
+                    wanted=true
+                    if not job or job.info.state=="failed" then c.poll=true end
+                end
+            end
+            if job then job.request(wanted) end
+        end
+    end
+    observe("Tonemap","ToneMapping","contrast","tonemapping")
+    observe("ToneMapping","ToneMapping","contrast","local_exposure")
+    observe("LocalExposure","ToneMapping","local_exposure")
+    observe("SoftBloom","SoftBloom","bloom_intensity","bloom_threshold")
+    observe("Fog","Fog","height_fog_enabled","height_fog_density","height_fog_opacity","height_fog_start_distance")
+
+    local graphics_method=method(td("app.GraphicsManager"),"setGraphicsSettingInGame(ace.cGraphicsSetting)")
+    local register=method(td("ace.PostEffect.cVolumetricFogController"),"registerComponent(via.GameObject)")
+    local loaded=method(td("app.EnvironmentManager"),"evSceneLoadEnd()")
+    local graphics_job,volume_job,scene_job
+    -- The sky belongs to the scene and never registers with the camera.
+    -- Coalesce notifications and fetch the inventory from the render update.
+    if loaded and sdk.hook and runtime.fog_volume then
+        scene_job=defer(function()
+            sdk.hook(loaded,function()
+                if not scanning then return end
+                needs_inventory=true
+                scene_job.observe()
+            end,nil)
+        end,function(err) fail("Observe fog scene loads",err) end)
+    end
+    if graphics_method and sdk.hook then
+        graphics_job=defer(function()
+            sdk.hook(graphics_method,nil,function(ret)
+                if graphics then graphics_job.observe();dirty=true end
+                return ret
+            end)
+        end,function(err) fail("Observe graphics settings",err) end)
+    end
+    if register and sdk.hook and runtime.fog_volume then
+        local function add(args)
+            local go=sdk.to_managed_object(args[3])
+            local o=go and get_component:call(go,runtime.fog_volume)
+            if o and valid_component:call(o) and kind:call(o)==0 and live[o]==nil then live[o]=false end
+            volume_job.observe()
+        end
+        volume_job=defer(function()
+            sdk.hook(register,function(args)
+                if scanning then guarded("Register fog volume",add,args) end
+            end,nil)
+        end,function(err) fail("Observe fog volumes",err) end)
+    end
+    local working=false
+    local function configure(reset)
+        local bloom=not reset and cfg.enabled and (effective.custom_bloom_intensity or effective.custom_bloom_threshold)
+        graphics=not reset and cfg.enabled and (bloom or cfg.disable_fxaa or cfg.disable_lens_distortion)
+        if graphics_job then graphics_job.request(graphics) end
+        if bloom then guarded("Read bloom",api.refresh_status) end
+        working=graphics
+        for _,c in ipairs(controls) do
+            c.on=not reset and c.available and active(c)
+            if c.on then working=true end
+        end
+        for _,request in ipairs(observers) do request() end
+        if volume_job then volume_job.request(by_id.volumetric_fog_density.on) end
+        if scene_job then scene_job.request(by_id.volumetric_fog_density.on) end
+        fog_hook(reset)
+        density_hook(reset)
+    end
+    local function update(reset)
+        if open_calls>0 or late_calls>0 then recover_observers() end
+        local refresh=reset or dirty or retry
+        local options=not reset and graphics and check_options.due(refresh)
+        dirty,retry=false,false
+        if refresh or options then configure(reset) end
+        checked,go=false,nil
+        objects.tone,objects.bloom,objects.height_fog,objects.render,objects.volumetric_fog=nil,nil,nil,nil,nil
+        for _,c in ipairs(controls) do
+            if c.group=="fog_volume" then
+                if c.on or scanning or next(c.states) then
+                    c.dirty=c.dirty or refresh
+                    update_density(c,c.on)
+                    c.dirty=false
+                end
+            elseif c.on or next(c.states) then
+                local object
+                if c.on then
+                    if c.group=="render" and not refresh and not options then objects.render=c.object end
+                    if objects[c.group]==nil then
+                        local ok,value=pcall(discover,c.group)
+                        if not ok then retry=true;fail(c.apply_key,value) end
+                        objects[c.group]=ok and value or false
+                    end
+                    object=objects[c.group]
+                end
+                if refresh or c.poll or c.dirty or c.object~=object
+                    or options and (c.group=="render" or c.group=="bloom") then
+                    for old,state in pairs(c.states) do
+                        if old~=object then guarded(c.restore_key,restore,c,old,state) end
+                    end
+                    if object then guarded(c.apply_key,apply_control,c,object) end
+                    c.object,c.dirty=object,false
+                end
+            else c.object=nil end
+        end
+    end
+    local keys={enabled=true,local_exposure_method=true}
+    for _,c in ipairs(controls) do
+        keys[c.toggle]=true
+        if c.key then keys[c.key]=true end
+    end
+    function api.changed(key)
+        if not key or keys[key] then dirty=true end
+    end
+    function api.pending() return retry or late_calls>0 end
+    function api.tick()
+        if working or dirty or retry then update(false) else late_calls=0 end
+    end
     function api.reset() update(true) end
     return api
 end

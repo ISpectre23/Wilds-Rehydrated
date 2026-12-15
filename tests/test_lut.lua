@@ -327,3 +327,18 @@ check("all three season labels are assigned by folder", function()
     local rows=cat.entries()
     assert(rows[1].variant=="Fallow" and rows[2].variant=="Inclemency" and rows[3].variant=="Plenty")
 end)
+
+check("catalog truncation is deterministic and merges normalized slot bits", function()
+    local load_file = json.load_file
+    local source = {[1]=true, ["0.tex"]=4, ["../a.tex"]=1, ["natives/stm/z001.tex.241106027"]=2}
+    for i=540,1,-1 do source[("z%03d.tex"):format(i)] = 1 end
+    json.load_file = function() return source end
+    local cat = require("WildsRehydrated/lut_catalog")()
+    json.load_file = load_file
+    assert(cat.count()==512 and #cat.entries()==512 and cat.paths["z001.tex"]==3)
+    for i=2,512 do assert(cat.paths[("z%03d.tex"):format(i)]==1) end
+    cat.observe("z513.tex",1)
+    assert(not cat.paths["z513.tex"] and not cat.pending())
+    cat.observe("z512.tex",1)
+    assert(cat.paths["z512.tex"]==3 and cat.pending())
+end)

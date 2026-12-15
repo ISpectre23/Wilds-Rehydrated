@@ -444,6 +444,7 @@ return function(cfg,view,fail)
         local ok,err=pcall(advance)
         if not ok then problem("scan",err) else errors.scan=nil end
     end
+    function api.pending() return restoring or retry or mask~=0 end
     function api.reset()
         stopped=true
         begin_restore()

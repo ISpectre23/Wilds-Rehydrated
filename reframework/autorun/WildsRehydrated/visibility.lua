@@ -355,6 +355,7 @@ return function(cfg,view,fail)
         busy=mask~=0 or dirty or requested~=nil or glow_owner~=nil or monsters or owner~=nil
             or errors.monster~=nil
     end
+    function api.pending() return busy end
     function api.reset() stopped=true;api.tick() end
     return api
 end

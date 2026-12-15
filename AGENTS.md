@@ -24,10 +24,10 @@ Your task brief comes first. Briefs are in `archive/handoffs/` and earlier resul
 
 [Rise Rehydrated](https://github.com/ISpectre23/Rise-Rehydrated) already solves most of what this mod needs. Adapt its code instead of building the mod from scratch, so the work goes faster and both mods behave the same. If it's checked out next to this repository, it's at `../Rise-Rehydrated`. It's the same author's mod, so its code can be copied freely; the limits on reference mods below don't apply to it.
 
-- Before you write new code, find the same part in Rise Rehydrated: a module, helper, setting, save logic, menu control, catalog, test or tool. Start from it and keep its structure, names and behavior.
+- Before you write or change code, find the same part in Rise Rehydrated: a module, helper, setting, save logic, menu control, catalog, test or tool. Start from its current version and keep its structure, names and behavior.
 - Change only what Wilds needs. That's usually the part that touches the game: types, methods, fields, timing and how the engine handles resources. Verify those in Wilds, as described under Facts and research.
-- Write new code only where Rise has nothing to reuse, or where Wilds measurably works differently, and say which in your report.
-- If you find a bug in code that came from Rise, report whether Rise has it too.
+- Write new code only where Rise has nothing to reuse, where Wilds measurably works differently, or where you find a better way than Rise's, and say which in your report.
+- If you find a bug in code that came from Rise, or a better way than Rise's, say whether Rise should take the change too.
 
 ## Facts and research
 
@@ -184,6 +184,7 @@ Menu text:
 
 - Use Python 3.10 or newer and install `requirements-dev.txt`. From the repository root, run `python tests/run_tests.py --fixture <file>`, where `<file>` is a valid Wilds TEX export. `--fixture` can be repeated. If Lupa is installed elsewhere, point to it with `--deps`. The suite must pass before you hand work back.
 - Add or update tests for every behavior change, and check that each new test fails when you break the behavior it covers.
+- When the code relies on how the game behaves, also test the behavior it doesn't expect: a call that writes nothing, a call that writes the mod's own value, and a writer the mod doesn't watch.
 - The suite runs against a simulated REFramework, so it can't prove what the game does. List what still needs an in-game check, and never report in-game results you didn't see.
 - Previews: give the build the next preview number in `VERSION` in `WildsRehydrated.lua` (`x.y.z-preview.N`) and run `python tools/package_mod.py --preview`. Until the first release, `modinfo.ini` carries the same version; after it, `modinfo.ini` stays at the last release. Its name stays "Wilds Rehydrated": only the copy inside the preview ZIP gets the preview name and version.
 - Releases: `VERSION` and `modinfo.ini` match, and `python tools/package_mod.py` compiles with a Lua 5.4 `luac` (see Packaging in `docs/DEVELOPMENT.md`). A build overwrites a ZIP with the same name, so never rebuild a version that's published or approved.

@@ -7,9 +7,13 @@ local function result(result_ok, value)
 end
 
 local M = {
-    load = function(name, clean)
+    load = function(name, clean, fail)
         local ok, value = pcall(json.load_file, directory .. name .. ".json")
-        return clean(ok and value or nil)
+        if not ok then
+            if fail then fail("Load " .. name, value) end
+            return clean(nil)
+        end
+        return clean(value)
     end,
     save = function(name, value)
         return result(pcall(json.dump_file, directory .. name .. ".json", value))

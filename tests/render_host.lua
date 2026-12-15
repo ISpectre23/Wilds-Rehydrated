@@ -1,6 +1,6 @@
 local settings=require("WildsRehydrated/settings")
 local function boot(missing)
-    local h={hooks={},control={Enabled=true,AmbientLightRate=.8,FogCullingDistance=500,NearFadeParams={x=-10,y=10}},
+    local h={calls=0,reads={},scans=0,hooks={},control={Enabled=true,AmbientLightRate=.8,FogCullingDistance=500,NearFadeParams={x=-10,y=10}},
         global={Enabled=true,Density=.004,VolumeType=0},box={Enabled=true,Density=.3,VolumeType=2},
         height={Enabled=true,Density=.2,VolumeType=1},inactive={Enabled=false,Density=.1,VolumeType=0},
         cfg=settings.defaults(),view={},types={},errors={},writes=0,display={HDRMode=false,
@@ -17,15 +17,18 @@ local function boot(missing)
         function t:get_field(key) return {get_data=function(_,o) return o[key] end} end
         function t:get_method(key)
             if key==missing then return end
-            return {owner=name,is_static=function() return true end,call=function(_,o,v)
+            return {owner=name,method=key,is_static=function() return true end,call=function(_,o,v)
+                h.calls=h.calls+1
+                h.reads[key]=(h.reads[key] or 0)+1
                 if key=="get_CurrentScene" then return h end
-                if key=="findComponents(System.Type)" then return {get_elements=function() return {h.global,h.box,h.height,h.inactive} end} end
+                if key=="findComponents(System.Type)" then h.scans=h.scans+1;return {get_elements=function() return {h.global,h.box,h.height,h.inactive} end} end
                 if key=="get_Valid" or key=="get_Valid()" then
                     o.visits=(o.visits or 0)+1
                     return not o.invalid
                 end
                 if key=="get_GameObject()" then return h end
                 if key=="getComponent(System.Type)" then
+                    if v=="via.render.VolumetricFog" then return o.volume end
                     if v=="via.render.VolumetricFogControl" then return h.control end
                     if v=="via.render.SoftBloom" then return h.bloom end
                     if v=="via.render.Fog" then return h.height_fog end
@@ -51,11 +54,18 @@ local function boot(missing)
         return t
     end
     local store={}
+    function h.scope(inner)
+        local parent=store
+        store={}
+        inner()
+        assert(not store.wilds_fog)
+        store=parent
+    end
     thread={get_hook_storage=function() return store end}
     sdk={find_type_definition=td,get_primary_camera=function() return h.camera or h end,
         get_managed_singleton=function() return h end,to_managed_object=function(o) return o end,
         hook=function(m,pre,post)
-            h.hooks[m.owner]={pre,post}
+            h.hooks[m.method:find("^registerComponent") and m.method or m.owner]={pre,post}
             if m.owner=="ace.PostEffect.cExposureController" then h.pre,h.post=pre,post end
         end}
     re={on_frame=function(fn) h.frame=fn end}
@@ -76,7 +86,7 @@ local function boot(missing)
         local controller={["_"..prefix.."Count"]=1,["_"..prefix.."s"]=list}
         local pair=h.hooks["ace.PostEffect.cVolumetricFog"..(volume and "" or "Control").."Controller"]
         pair[1]({[2]=controller,[3]=p})
-        check(p)
+        check(p,store.wilds_fog)
         for k,v in pairs(p) do o[k]=v end
         pair[2](0)
         assert(not store.wilds_fog)
@@ -93,7 +103,31 @@ local function boot(missing)
         assert(p._AutoExposure==(mode or 0))
         assert(not store.param and not store.wilds_target)
     end
-    function h.tick() h.exposure.tick();h.output.tick();h.properties.tick() end
+    function h.apply(name,prefix,o,values,second)
+        local methods=h.hooks["ace.PostEffect.c"..name.."Controller"]
+        list[0],list[1]=o,second
+        local ctrl={["_"..prefix.."Count"]=second and 2 or 1,["_"..prefix.."s"]=list}
+        methods[1]({[2]=ctrl,[3]=values})
+        for i=0,second and 1 or 0 do
+            for key,v in pairs(values) do list[i][key]=v end
+        end
+        if methods[2] then methods[2](0) end
+    end
+    local previous={}
+    function h.tick()
+        for key,value in pairs(h.cfg) do
+            if previous[key]~=value then
+                h.properties.changed(key)
+                h.output.changed(key)
+                previous[key]=value
+            end
+        end
+        h.exposure.tick();h.output.tick();h.properties.tick()
+    end
+    function h.graphics()
+        h.hooks["app.GraphicsManager"][2](0)
+        h.tick()
+    end
     return h
 end
 
