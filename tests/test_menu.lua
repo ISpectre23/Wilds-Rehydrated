@@ -260,6 +260,17 @@ test("the library reports scan errors independently of LUT replacement",function
     assert(h.labels["0 custom LUTs discovered"])
 end)
 
+test("catalog capacity and missing file APIs give direct instructions",function()
+    local h=boot()
+    h.view.library_unsupported=true
+    h.view.library_error="Update REFramework."
+    h.view.catalog_full=true
+    h.view.catalog_error="LUT catalog is full."
+    h.draw()
+    assert(h.colors[h.view.catalog_error]==RED and h.colors[h.view.library_error]==RED)
+    assert(not h.labels["Refresh custom LUTs"] and not h.labels["Error details"])
+end)
+
 test("catalog errors stay visible with replacement off and clear after recovery",function()
     local h=boot()
     h.view.catalog_error="Catalog unavailable."
@@ -414,6 +425,40 @@ test("visibility counts supported families and scopes the hunter filter",functio
     assert(not h.controls["Disable shadow cascade dithering"] and h.controls["Disable monster fade"])
     h=boot();h.view.caps={hunter=true};h.draw()
     assert(not h.controls["Apply only to your hunter"])
+end)
+
+test("combat scope follows scenery fade without adding to its count",function()
+    for _,on in ipairs({true,false}) do
+        local h=boot()
+        h.view.caps={scenery=true,scenery_combat=true}
+        h.cfg.disable_scenery_fade=on
+        h.cfg.allow_scenery_fade_in_combat=true
+        h.draw()
+        assert((not not h.controls["Allow fade in combat"])==on)
+        if on then assert(h.titles.visibility=="Visibility & Glow  (1 on)") end
+    end
+end)
+
+test("missing combat detection explains the fallback and keeps saved choices editable",function()
+    local h=boot()
+    h.view.caps={scenery=true,scenery_combat=false}
+    h.cfg.disable_scenery_fade=true
+    h.draw()
+    assert(h.labels["Allow fade in combat is unavailable."] and not h.controls["Allow fade in combat"])
+    h.cfg.allow_scenery_fade_in_combat=true
+    h.draw()
+    assert(h.controls["Allow fade in combat"])
+    assert(h.labels["Combat detection is unavailable, so scenery stays visible in fights too."])
+end)
+
+test("combat read errors appear under scenery fade",function()
+    local h=boot()
+    h.view.caps={scenery=true,scenery_combat=true}
+    h.cfg.disable_scenery_fade=true
+    h.cfg.allow_scenery_fade_in_combat=true
+    h.view.visibility_errors={combat="The hunter could not be read."}
+    h.draw()
+    assert(h.labels["Scenery fade error. See Error details for more information."])
 end)
 
 test("monster fade warns only for the missing part",function()

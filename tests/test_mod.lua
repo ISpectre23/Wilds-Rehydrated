@@ -111,9 +111,15 @@ local function library(saved,run)
             read=function(_,n)
                 assert(n==108)
                 if h.failure=="read" then error("bad read") end
-                return h.failure=="header" and "" or TEX_HEADER
+                if h.failure=="short" then return nil end
+                if h.failure=="tiles" then return TEX_HEADER:sub(1,66).."\0\0"..TEX_HEADER:sub(69) end
+                return h.failure=="header" and "BAD!"..TEX_HEADER:sub(5) or TEX_HEADER
             end,
-            seek=function(_,where) assert(where=="end");return TEX_LENGTH end,
+            seek=function(_,where) assert(where=="end")
+                if h.failure=="seek" then return nil end
+                if h.failure=="short" then return 0 end
+                return h.failure=="length" and TEX_LENGTH-4 or TEX_LENGTH
+            end,
             close=function()
                 h.closed=h.closed+1
                 if h.failure=="close" then error("bad close") end
@@ -140,6 +146,34 @@ local function library(saved,run)
     h.reset()
     menu.draw,io.open,fs.glob,json.load_file,json.dump_file=original,open,glob,load_json,dump_json
 end
+
+check("a choice made while replacement is off is checked before the next activation",function()
+    library({enabled=true,lut_enabled=false,replacement_lut="neutral",use_lut_overrides=true,lut_overrides={}},function(h,a)
+        h.frame();h.frame();assert(#h.opened==0)
+        a.change("replacement_lut",entry.id);h.frame()
+        assert(#h.opened==1,"global choice not checked while off: "..#h.opened)
+        a.change("lut_overrides",{["p.tex"]="custom:sun.tex"});h.frame()
+        assert(#h.opened==2,"override not checked while off: "..#h.opened)
+        a.change("lut_enabled",true);h.frame()
+        assert(#h.opened==2,"activation read a file")
+    end)
+end)
+
+check("missing custom LUT APIs and bad TEX headers explain how to recover",function()
+    local message="Custom LUTs need a newer REFramework build. Update REFramework to use them."
+    for _,pair in ipairs({{fs,"glob"},{io,"open"}}) do
+        library({enabled=true},function(h)
+            pair[1][pair[2]]=nil
+            h.frame()
+            assert(h.view.library_unsupported and h.view.library_error==message and not h.view.scanned)
+        end)
+    end
+    library({lut_enabled=true,replacement_lut=entry.id},function(h)
+        h.failure="header"
+        h.frame();h.frame()
+        assert(h.view.lut.unavailable[entry.id]=="Unsupported LUT format. Export as Monster Hunter Wilds in ReShade LUT Baker. Then press Refresh custom LUTs.")
+    end)
+end)
 
 check("saved choices warm one file per frame with both switches off",function()
     local cfg={enabled=false,replacement_lut=entry.id,use_lut_overrides=false,
@@ -202,6 +236,26 @@ check("turning off during refresh restores the game before remaining checks",fun
         a.apply_builtin("Vanilla");h.frame();h.frame()
         assert(#h.opened==2)
     end)
+end)
+
+check("short files, size mismatches and invalid tiles report an incomplete export",function()
+    for _,failure in ipairs({"short","length","tiles"}) do
+        library({lut_enabled=true,replacement_lut=entry.id},function(h)
+            h.failure=failure
+            h.frame();h.frame()
+            assert(h.view.lut.unavailable[entry.id]=="Invalid LUT file length. Expected a complete 33 x 33 x 33 export. Then press Refresh custom LUTs.",failure)
+        end)
+    end
+end)
+
+check("read, seek and close failures report an unreadable LUT",function()
+    for _,failure in ipairs({"read","seek","close"}) do
+        library({lut_enabled=true,replacement_lut=entry.id},function(h)
+            h.failure=failure
+            h.frame();h.frame()
+            assert(h.closed==1 and h.view.lut.unavailable[entry.id]=="Could not read the LUT file. Then press Refresh custom LUTs.",failure)
+        end)
+    end
 end)
 
 check("success and failures stay cached until a successful library refresh",function()
@@ -268,10 +322,15 @@ check("load exceptions reach the log and failed catalog saves stay visible until
     catalog.observe("field.tex",0)
     frame();draw()
     assert(writes==1 and catalog.pending() and view.catalog_error:find("Could not save",1,true))
+    local reason=catalog.error
+    for i=1,512 do catalog.observe(("x%03d.tex"):format(i),0) end
+    draw()
+    assert(catalog.full and catalog.error==reason)
+    assert(view.catalog_error==reason and not view.catalog_full)
     now=.5;frame();assert(writes==1)
     now=1;frame();draw();assert(writes==2 and view.catalog_error)
     now=2;frame();draw()
-    assert(writes==3 and not catalog.pending() and not view.catalog_error)
+    assert(writes==3 and not catalog.pending() and view.catalog_full and view.catalog_error==catalog.full_message)
     assert(logs["[Wilds Rehydrated] Save LUT catalog: disk full"]==1)
     reset()
     logs={}
@@ -529,7 +588,8 @@ check("scene protection is shared until the next render",function()
 end)
 
 check("every boolean setting has a known role in the idle gate",function()
-    local options={enabled=true,lut_enabled=true,use_lut_overrides=true,hunter_fade_self_only=true}
+    local options={enabled=true,lut_enabled=true,use_lut_overrides=true,hunter_fade_self_only=true,
+        allow_scenery_fade_in_combat=true}
     for key,v in pairs(settings.defaults()) do
         if type(v)=="boolean" then
             assert(options[key] or key:match("^preserve_cinematic_") or key:match("^custom_")

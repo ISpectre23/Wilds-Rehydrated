@@ -145,7 +145,7 @@ def check_archive_contents(source=SOURCE):
     }
     for old in ("image.lua", "atmosphere.lua"):
         assert autorun / "WildsRehydrated" / old not in expected
-    excluded = {Path("README.md"), Path("CHANGELOG.md"),
+    excluded = {Path("README.md"), Path("CHANGELOG.md"), Path("tools/comparison_viewer/viewer.js"),
                 *(path.relative_to(ROOT) for path in (ROOT / "docs").rglob("*") if path.is_file())}
 
     with tempfile.TemporaryDirectory(prefix="wilds-distribution-test-") as directory:
@@ -205,6 +205,7 @@ def check_archive_contents(source=SOURCE):
                 folder = folder / "previews" / "6.0.0"
             with ZipFile(folder / f"WildsRehydrated-v{version}.zip") as archive:
                 names = archive.namelist()
+                assert not any("tools" in name.lower().split("/") for name in names), names
                 assert len(names) == len(expected) and set(names) == {n.as_posix() for n in expected}, (
                     "Unexpected ZIP entries or missing required files", names)
                 for name in expected:

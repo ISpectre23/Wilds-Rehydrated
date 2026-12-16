@@ -1,6 +1,6 @@
 -- Settings and persistence --------------------------------------------------
 local NAME = "Wilds Rehydrated"
-local VERSION = "6.0.0-preview.18"
+local VERSION = "6.0.0-preview.20"
 local settings = require("WildsRehydrated/settings")
 local preset_files = require("WildsRehydrated/preset_files")
 local persistence = require("WildsRehydrated/persistence")
@@ -275,7 +275,10 @@ re.on_frame(function()
     if refresh then
         refresh = false
         local ok, entries, indexed = pcall(custom.scan)
-        if ok then
+        view.library_unsupported = not ok and entries == custom.update_message
+        if view.library_unsupported then
+            view.library_error = custom.update_message
+        elseif ok then
             view.entries, view.indexed, view.scanned, view.library_error = entries, indexed, true, nil
             selection_changed = true
         else
@@ -347,6 +350,7 @@ function view.read_bloom() run("Read bloom",render_properties.refresh_status) en
 re.on_draw_ui(function()
     view.slots = slots
     view.catalog_error = catalog.error
+    view.catalog_full = catalog.full and catalog.error == catalog.full_message
     menu.draw(cfg, view, actions)
 end)
 re.on_config_save(save)

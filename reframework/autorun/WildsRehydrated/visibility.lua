@@ -228,6 +228,36 @@ return function(cfg,view,fail)
     local depth=method(manager,"get_Dither()")
     caps.gather_glow=not not field(manager,filter)
     caps.scenery=not not (depth and field("app.mcCamSys_DitherDepth","_IsRequestedDisable"))
+    local boss=method("app.HunterCharacter","get_IsCombatBoss")
+    local master=field(manager,"_MasterPlCamera")
+    local character=field("app.PlayerCameraController","_OwnerCharacter")
+    caps.scenery_combat=not not (caps.scenery and boss and master and character)
+    local player_camera,hunter
+    local function allow_fade(cam)
+        -- Keep the wrapper alive between frames, but recheck both links.
+        -- The same camera can switch owners without a scene change.
+        local current=master:get_data(cam)
+        if current~=player_camera then
+            if current then current:add_ref() end
+            player_camera=current
+        end
+        local owner=current and character:get_data(current)
+        if owner~=hunter then
+            if owner then owner:add_ref() end
+            hunter=owner
+        end
+        return hunter ~= nil and boss:call(hunter)==true
+    end
+    -- The camera consumes requests. An explicit request from the game can also
+    -- arrive before ours is consumed, so the bit alone cannot identify its owner.
+    local disable=method("app.mcCamSys_DitherDepth","requestDisable")
+    local requests_hook=hooks(function(job)
+        sdk.hook(disable,function(args)
+            if requested and job.observe() and sdk.to_managed_object(args[2])==requested then
+                requested=nil
+            end
+        end,nil)
+    end,function(e) problem("scenery_hook",e) end)
     local function request_scenery(cam)
         local o=depth:call(cam)
         if not o then return end
@@ -268,12 +298,26 @@ return function(cfg,view,fail)
     local function requests()
         local scenery=caps.scenery and active("disable_scenery_fade")
         local highlight=caps.gather_glow and active("disable_gathering_glow")
+        local combat=scenery and cfg.allow_scenery_fade_in_combat
+        if not combat then player_camera,hunter=nil,nil;errors.combat=nil end
         if not scenery and requested then guarded("scenery",restore_request) end
         if not highlight and glow_owner then guarded("glow",restore_glow) end
         if not scenery and not highlight then return end
         local cam=sdk.get_managed_singleton(manager)
         if not cam then return end
-        if scenery then guarded("scenery",request_scenery,cam) end
+        if combat then
+            local ok,allow=true,false
+            if caps.scenery_combat then ok,allow=pcall(allow_fade,cam) end
+            if ok then errors.combat=nil else problem("combat",allow) end
+            if ok and allow then
+                scenery=false
+                if requested then guarded("scenery",restore_request) end
+            end
+        end
+        if scenery then
+            if disable then requests_hook.request(true) end
+            guarded("scenery",request_scenery,cam)
+        end
         if highlight then guarded("glow",request_glow,cam) end
     end
 
@@ -353,7 +397,7 @@ return function(cfg,view,fail)
             guarded("monster",update_camera,false)
         end
         busy=mask~=0 or dirty or requested~=nil or glow_owner~=nil or monsters or owner~=nil
-            or errors.monster~=nil
+            or errors.monster~=nil or player_camera~=nil or hunter~=nil or errors.combat~=nil
     end
     function api.pending() return busy end
     function api.reset() stopped=true;api.tick() end

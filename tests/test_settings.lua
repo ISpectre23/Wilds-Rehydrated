@@ -6,6 +6,14 @@ local function eq(a, b, m) check(a == b, (m or "mismatch") .. ": " .. tostring(a
 local function test(name, fn) fn(); count = count + 1; print("PASS " .. name) end
 
 
+test("scenery combat scope is an opt-in preset flag",function()
+    local key="allow_scenery_fade_in_combat"
+    eq(settings.defaults()[key],false)
+    eq(settings.builtin("Vanilla")[key],false)
+    eq(settings.sanitize({[key]=1})[key],false)
+    eq(settings.preset_snapshot({[key]=true})[key],true)
+end)
+
 test("density defaults, limits and preset values",function()
     for _,key in ipairs({"fur_density","feather_density"}) do
         eq(settings.defaults()[key],1)

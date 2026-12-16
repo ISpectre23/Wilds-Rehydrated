@@ -33,6 +33,116 @@ test("failed character registration retries and selected actors stay owned",func
     assert(first.active and late.active)
 end)
 
+test("scenery yields to combat only when both switches are enabled",function()
+    local h=boot()
+    h.cfg.allow_scenery_fade_in_combat=true
+    h.tick(3)
+    assert(h.combat_calls==0 and not h.depth._IsRequestedDisable)
+    h.cfg.disable_scenery_fade=true
+    h.cfg.allow_scenery_fade_in_combat=false
+    for _,v in ipairs({false,true,false}) do
+        h.hunter.boss=v;h.depth._IsRequestedDisable=false;h.tick()
+        assert(h.depth._IsRequestedDisable and h.combat_calls==0)
+    end
+    h.cfg.allow_scenery_fade_in_combat=true
+    h.depth._IsRequestedDisable=false;h.tick()
+    assert(h.combat_calls==1 and h.depth._IsRequestedDisable)
+    h.hunter.boss=true;h.tick()
+    assert(not h.depth._IsRequestedDisable and h.combat_calls==2)
+    h.cfg.allow_scenery_fade_in_combat=false;h.tick()
+    assert(h.depth._IsRequestedDisable and h.combat_calls==2)
+    h.cfg.allow_scenery_fade_in_combat=true;h.tick()
+    assert(not h.depth._IsRequestedDisable)
+    h.cfg.enabled=false;h.tick(3)
+    assert(not h.depth._IsRequestedDisable and h.combat_calls==3 and not h.v.pending())
+    h.cfg.enabled=true;h.hunter.boss=false;h.tick()
+    assert(h.depth._IsRequestedDisable)
+    h.cam._MasterPlCamera._OwnerCharacter=obj{boss=true};h.tick()
+    assert(not h.depth._IsRequestedDisable)
+    h.cfg.disable_scenery_fade=false;h.tick()
+    assert(not h.depth._IsRequestedDisable and h.combat_calls==5)
+end)
+
+test("scenery reuses each camera wrapper but checks the current owner",function()
+    local h=boot()
+    local pins=0
+    local function pin() pins=pins+1 end
+    h.cam._MasterPlCamera.add_ref=pin
+    h.cfg.disable_scenery_fade=true
+    h.cfg.allow_scenery_fade_in_combat=true
+    h.tick(4)
+    assert(pins==1 and h.combat_calls==4)
+    h.depth._IsRequestedDisable=false
+    h.cam._MasterPlCamera._OwnerCharacter=obj{boss=true}
+    h.tick()
+    assert(pins==1 and not h.depth._IsRequestedDisable)
+    local replacement=obj{_OwnerCharacter=h.hunter}
+    replacement.add_ref=pin
+    h.cam._MasterPlCamera=replacement
+    h.tick(2)
+    assert(pins==2 and h.depth._IsRequestedDisable)
+    h.cfg.allow_scenery_fade_in_combat=false;h.tick()
+    h.cfg.allow_scenery_fade_in_combat=true;h.tick()
+    assert(pins==3)
+end)
+
+test("only a confirmed fight allows fading when detection is unavailable or fails",function()
+    local h=boot()
+    h.cfg.disable_scenery_fade=true;h.cfg.allow_scenery_fade_in_combat=true
+    h.tick()
+    h.depth._IsRequestedDisable=false;h.hunter.broken=true;h.tick()
+    assert(h.depth._IsRequestedDisable and h.view.visibility_errors.combat)
+    h.depth._IsRequestedDisable=false;h.hunter.broken=false;h.hunter.boss=nil;h.tick()
+    assert(h.depth._IsRequestedDisable)
+    h.depth._IsRequestedDisable=false;h.cam._MasterPlCamera._OwnerCharacter=nil;h.tick()
+    assert(h.depth._IsRequestedDisable and not h.view.visibility_errors.combat)
+    h.depth._IsRequestedDisable=false;h.cam._MasterPlCamera=nil;h.tick()
+    assert(h.depth._IsRequestedDisable and not h.view.visibility_errors.combat)
+    for _,field in ipairs({"get_IsCombatBoss","_MasterPlCamera","_OwnerCharacter"}) do
+        local q=boot(field)
+        assert(q.v.caps.scenery and not q.v.caps.scenery_combat,field)
+        q.cfg.disable_scenery_fade=true;q.cfg.allow_scenery_fade_in_combat=true;q.tick()
+        assert(q.depth._IsRequestedDisable and q.combat_calls==0,field)
+        q.cfg.disable_scenery_fade=false;q.tick()
+        assert(not q.depth._IsRequestedDisable,field)
+    end
+end)
+
+test("scenery alone protects an equal request from the camera",function()
+    local h=boot()
+    h.cfg.disable_scenery_fade=true
+    h.cfg.allow_scenery_fade_in_combat=false
+    h.tick()
+    assert(h.depth._IsRequestedDisable and h.hooks.requestDisable)
+    h.hooks.requestDisable[1]({[2]=h.depth})
+    h.cfg.disable_scenery_fade=false;h.tick()
+    assert(h.depth._IsRequestedDisable and h.combat_calls==0)
+end)
+
+test("combat and reset respect the source of outstanding camera requests",function()
+    for _,writer in ipairs({"none","another camera","game","external"}) do
+        local h=boot()
+        h.cfg.disable_scenery_fade=true
+        h.cfg.allow_scenery_fade_in_combat=true
+        h.tick()
+        assert(h.depth._IsRequestedDisable)
+        local before=h.hooks.requestDisable[1]
+        local writes=0
+        h.depth.set_field=function(o,k,v) writes=writes+1;o[k]=v end
+        if writer=="another camera" then before({[2]=obj{}})
+        elseif writer=="game" then
+            before({[2]=h.depth})
+            h.depth._IsRequestedDisable=true
+        elseif writer=="external" then h.depth._IsRequestedDisable=false end
+        h.hunter.boss=true
+        h.tick()
+        h.cfg.enabled=false
+        h.v.reset()
+        assert(h.depth._IsRequestedDisable==(writer=="game"))
+        assert(writes==((writer=="none" or writer=="another camera") and 1 or 0))
+    end
+end)
+
 test("the camera consumes the scenery request each frame",function()
     local h=boot()
     h.tick();assert(not next(h.hooks))

@@ -66,6 +66,7 @@ M.dither_controls={
 }
 defaults.disable_gathering_glow=false
 defaults.hunter_fade_self_only=false
+defaults.allow_scenery_fade_in_combat=false
 for _,control in ipairs(M.proximity_controls) do defaults[control.key]=false end
 for _,control in ipairs(M.dither_controls) do defaults[control.key]=false end
 M.ranges = {

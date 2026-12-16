@@ -337,8 +337,11 @@ check("catalog truncation is deterministic and merges normalized slot bits", fun
     json.load_file = load_file
     assert(cat.count()==512 and #cat.entries()==512 and cat.paths["z001.tex"]==3)
     for i=2,512 do assert(cat.paths[("z%03d.tex"):format(i)]==1) end
+    assert(not cat.error)
     cat.observe("z513.tex",1)
+    assert(cat.error=="LUT catalog is full; existing choices remain available.")
     assert(not cat.paths["z513.tex"] and not cat.pending())
     cat.observe("z512.tex",1)
     assert(cat.paths["z512.tex"]==3 and cat.pending())
+    assert(cat.save() and cat.error=="LUT catalog is full; existing choices remain available.")
 end)

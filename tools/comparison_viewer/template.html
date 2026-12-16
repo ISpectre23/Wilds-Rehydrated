@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' file:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Comparison viewer</title>
+<style>
+:root{color-scheme:dark;--bg:#0b0f12;--pane:#141a1e;--line:#2c3539;--muted:#a2afb4;--text:#eaf1f3;--a:#9bc9ff;--b:#86e2c4;--amber:#f7c67a;--red:#ff94a9;--by:var(--b);font:14px/1.35 "Segoe UI",system-ui,sans-serif}
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;background:var(--bg);color:var(--text);display:grid;grid-template-rows:auto minmax(0,1fr);overflow:hidden}
+body[data-view=A]{--by:var(--a)}
+button,input,select{font:inherit;color:inherit;accent-color:var(--b)}
+button,select{cursor:pointer;background:#20282e;border:1px solid transparent;border-radius:6px;min-height:32px;padding:5px 10px;display:inline-flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap;transition:background .12s}
+button:hover,select:hover{background:#2b363d}
+:focus-visible{outline:2px solid #eefdf8;outline-offset:-2px}
+button:disabled,select:disabled{opacity:.52;cursor:default}
+button svg,summary svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
+button.active,button[aria-pressed=true]{color:var(--b);background:#203d36}
+.icon{padding:5px 7px;background:transparent;color:#c1ced1}
+[hidden]{display:none!important}
+small,.muted{color:var(--muted);font-size:12px}
+h1,h2,p{margin:0}
+header,header>div,nav,.line,.group,.transport,#zooms,.tools,.switches{display:flex;align-items:center;gap:8px}
+header{height:60px;background:#11171b;border-bottom:1px solid var(--line);padding:0 16px;justify-content:space-between}
+.brand{gap:10px;font-size:16px;font-weight:650;letter-spacing:-.4px}
+.brand svg{color:var(--b);width:29px;height:33px}
+.brand small{display:block;font-weight:500;letter-spacing:1.5px;text-transform:uppercase;font-size:10px}
+nav{height:100%;gap:3px}
+nav button{background:transparent;color:#abb8be;height:100%;border-radius:0;padding:0 15px;position:relative;font-size:14px;font-weight:600;gap:9px}
+nav b{font:600 11px/1.3 Consolas,monospace;border:1px solid #475257;min-width:19px;border-radius:4px;padding:1px 3px}
+nav button.active{background:#172421;color:#b1f5dd}
+nav button.active:after{content:"";position:absolute;bottom:0;left:8px;right:8px;height:2px;background:var(--b)}
+nav button.active b{border-color:var(--b);color:#11251f;background:var(--b)}
+main{display:grid;grid-template-columns:clamp(276px,20vw,338px) minmax(0,1fr);min-height:0}
+main.fold{grid-template-columns:0 minmax(0,1fr)}
+main.fold aside{visibility:hidden}
+aside{background:var(--pane);border-right:1px solid var(--line);display:flex;flex-direction:column;min-width:0;overflow:hidden}
+.fields{padding:16px 15px 14px;display:grid;gap:11px}
+label{color:#c0cccf;font-size:12px;display:block;font-weight:500}
+label select{margin-top:5px;display:block;width:100%;min-width:0;max-width:100%;padding:6px 7px;min-height:36px;border-color:#354047;background:#1a2228;color:var(--text);font-size:13px;font-weight:450;text-overflow:ellipsis}
+label select:disabled{opacity:1;color:#b4c0c6}
+option{background:#1b2227}
+.fields>label{min-width:0}
+.fields .line label{flex:1;min-width:0}
+.tools{padding:10px 15px;border-block:1px solid var(--line);justify-content:space-between;background:#192125}
+.tools strong{font-size:14px;font-weight:600}
+.tools small{margin-left:4px}
+.group{gap:2px;padding:3px;border-radius:7px;background:#0d1216}
+.group button{min-height:27px;padding:3px 9px;background:transparent;color:#afbdc1;font-size:13px;font-weight:550;border-radius:5px}
+.group button:hover{background:#273238}
+.group button.active{color:var(--text);background:#354349}
+#list{scrollbar-gutter:stable;scrollbar-color:#40515b transparent;overflow:auto;min-height:0;flex:1;padding:0 5px 24px 10px}
+#list h2{color:#8f9ea5;font-size:11px;font-weight:650;text-transform:uppercase;letter-spacing:.8px;padding:14px 5px 7px;position:sticky;top:0;background:var(--pane);z-index:1}
+#list button{width:100%;justify-content:start;padding:9px 7px;background:transparent;border-radius:6px;gap:10px;white-space:normal;text-align:left;line-height:1.2}
+#list button:hover{background:#222d32}
+#list button.chosenA{background:#1a2a3d}
+#list button.chosenB{background:#19352f}
+#list button.visible{border-color:var(--by)}
+#list button b{font:500 13px Consolas,monospace;color:#93a5ac;align-self:start;padding-top:1px}
+#list button.visible b{color:var(--by)}
+#list button strong{display:block;font-size:13px;font-weight:550}
+#list button small{display:block;margin-top:3px;font-size:12px}
+#list button .pin{display:flex;gap:3px;margin-left:auto;align-items:center}
+#list .warn{color:var(--red)}
+#list button em{font-style:normal;font-size:11px;font-weight:550;color:var(--red)}
+#memo{padding:12px 15px 15px;line-height:1.5;font-size:12px;color:#aab8bf;border-top:1px solid var(--line)}
+#work{background:#0d1216;display:flex;flex-direction:column;overflow:hidden;min-width:0;min-height:0}
+#bar{display:flex;gap:9px;justify-content:space-between;align-items:center;flex-wrap:wrap;padding:9px 14px;border-bottom:1px solid #263036}
+#bar .line,.transport{gap:5px;flex-wrap:wrap}
+#bar svg{width:17px}
+#zooms{gap:2px}
+.sep{width:1px;height:18px;background:var(--line);margin:0 5px}
+#info{background:#131b20;display:flex;justify-content:space-between;align-items:center;padding:11px 16px;gap:8px}
+#info .line{min-width:0;gap:11px}
+#info .tag{font-weight:750;color:#0e161b;background:var(--by);border-radius:6px;min-width:34px;text-align:center;font-size:19px;line-height:36px}
+#info strong{font-size:15px;font-weight:650;display:block}
+#info small{display:block;margin-top:3px;font-size:12px}
+#info .caption{overflow-wrap:anywhere}
+#stat{text-align:right;font-size:12px;flex-shrink:0;line-height:1.5;color:var(--muted)}
+#overlayTag{font-weight:600}
+.danger{color:var(--red)}
+#stage{min-height:0;position:relative;overflow:hidden;isolation:isolate;flex:1;background:#070a0c;cursor:grab;user-select:none;touch-action:none;outline-offset:-3px}
+#stage.moving{cursor:grabbing}
+#plane{position:absolute;inset:0;overflow:hidden;pointer-events:none}
+#plane img{position:absolute;display:block;max-width:none;user-select:none;pointer-events:none}
+#plane.sharp img{image-rendering:pixelated}
+#status{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);background:rgba(10,15,19,.93);border:1px solid #45535a;border-radius:6px;color:#f5fbfb;font-size:13px;padding:8px 13px;max-width:92%;text-align:center;pointer-events:none;z-index:1}
+#status.failed{border-color:var(--red)}
+.transport{border-top:1px solid var(--line);background:#11181c;padding:8px 15px}
+.transport input{min-width:60px;flex:1;cursor:pointer}
+.transport button{min-width:33px;padding:5px}
+.transport select{font-size:12px;padding:3px 6px}
+#time{font:13px Consolas,monospace;color:#dfeeed;min-width:55px;text-align:center}
+#sync{color:var(--amber);font-size:12px}
+#rack{border-top:1px solid var(--line);padding:10px 15px;display:grid;grid-template-columns:1fr auto 1fr;gap:12px;align-items:center;min-width:0;background:#131a1f}
+.compare{display:flex;justify-content:start;min-width:0;min-height:44px;background:#192227;padding:6px 11px;border-color:#334148;text-align:left;color:#c2cfd3}
+.compare b{border-radius:4px;font-size:14px;line-height:25px;min-width:25px;text-align:center;background:#2c3b43}
+.compare.active{color:var(--by);border-color:var(--by);background:#1a262a}
+.compare.active b{background:var(--by);color:#111b20}
+.compare span{overflow:hidden;text-overflow:ellipsis}
+#flip{min-height:40px;padding-inline:16px;background:#29353c;font-weight:600;font-size:13px}
+#flip:hover{background:#34474f}
+#tips{display:flex;align-items:center;justify-content:center;gap:20px;flex-wrap:wrap;padding:0 12px 11px;color:#a6b1b8;font-size:12px;background:#131a1f}
+kbd{font:12px "Segoe UI",sans-serif;color:#d6e2e5;background:#27333b;border:1px solid #3c494e;border-radius:4px;padding:1px 5px;display:inline-block}
+dialog{background:#161f25;color:var(--text);max-width:min(620px,96vw);width:100%;border:1px solid #39464e;border-radius:13px;padding:20px;box-shadow:0 18px 90px #000b}
+dialog::backdrop{background:#030609bc}
+dialog h2{font-size:18px;flex:1}
+dialog p,dialog li{font-size:14px;color:#c6d1d4;line-height:1.55;margin-top:9px}
+dialog ul{padding-left:20px;margin-top:10px}
+dialog b{color:#eaf1f3}
+#contextDialog{max-width:min(1250px,95vw)}
+#contextBox{position:relative;margin:10px auto 0;max-width:100%;width:min(100%,130vh)}
+#contextBox img{display:block;width:100%}
+#zone{position:absolute;border:2px solid #86e2c4;box-shadow:0 0 0 200vmax #0813177a}
+#contextBox{overflow:hidden}
+#status:empty{display:none}
+@media(min-width:1900px){:root{font-size:16px}#list button strong,#list button small,.group button,.fields select,label,#memo,#tips,#stat,#info small,nav button,small{font-size:15px}#list button{padding-block:12px}#info strong{font-size:18px}#bar{padding:12px 18px}}
+@media(max-width:1220px){#bar{gap:5px;padding:8px}#bar .group button{padding:4px 7px}#tips{gap:9px;font-size:11px}.extra,#zoomActual{display:none}.line .sep{display:none}nav button{padding-inline:10px}#rack{gap:6px;padding:8px}#flip{padding:5px 10px}#info strong{font-size:14px}}
+@media(max-width:1000px){main{grid-template-columns:240px minmax(0,1fr)}aside{font-size:13px}.brand{font-size:14px}nav button{padding-inline:8px}#tips,#memo,nav b{display:none}#rack{padding-bottom:10px}.brand small{font-size:9px}#info{padding:8px}#info .line{gap:6px}#info .tag{line-height:30px;min-width:28px}#info strong{font-size:13px}#info small,#stat{font-size:11px}.transport{padding:6px 8px}#sync{font-size:11px}#bar{justify-content:start}.fields{padding:10px}.tools{padding:6px 9px}}
+@media(max-height:740px){header{height:47px}#memo,#tips{display:none}#rack{padding:6px 9px}.compare{min-height:33px}#info{padding-block:6px}#bar{padding-block:5px}.fields{padding-block:9px;gap:6px}.tools{padding-block:5px}}
+@media(max-width:800px){header{padding:0 8px}.brand span,.importText{display:none}nav button{font-size:12px;padding:0 6px}aside{position:absolute;top:60px;bottom:0;left:0;width:278px;z-index:5;box-shadow:10px 0 40px #0009}main{grid-template-columns:1fr}#work{grid-column:1/-1}.fields{flex:none}#list{scrollbar-gutter:auto}#rack .compare{font-size:12px}.compare b{min-width:21px;line-height:21px}#info .caption{font-size:11px}#info strong{font-size:12px}#info small{font-size:11px}#stat{font-size:10px;max-width:34%}#flip{font-size:0;gap:0}#bar button{font-size:12px}#sync{width:100%;text-align:center}#menu{display:inline-flex}}
+@media(max-width:800px) and (max-height:740px){aside{top:47px}}
+#list button{scroll-margin-block:47px 12px}
+#plane>div{position:absolute;inset:0}
+#bar .line button[aria-pressed=true]{color:var(--b);background:#203d36}
+#mask[aria-pressed=true]{background:#4b2737!important;color:#ffadbe!important}
+#info .caption small{font-variant-numeric:tabular-nums}
+#info .tag{font-family:Consolas,monospace}
+#info .caption strong{font-variant-numeric:tabular-nums}
+#bar #context,#mask{font-size:13px}
+#helpDialog,#errorDialog{max-height:92dvh}
+#memo{max-height:16vh;overflow:auto}
+#stage:focus{outline:none}
+#stage:focus-visible{box-shadow:inset 0 0 0 1px #526460}
+#list{overscroll-behavior:contain}
+@media(max-width:800px){#side{top:60px}#main:not(.fold) #menu{visibility:hidden}#sideClose{display:block;position:absolute;top:3px;right:9px;min-height:20px;padding:2px 6px;font-size:12px}.brand{display:none}header{gap:4px}header>div{gap:2px}nav{overflow-x:auto}#import{padding-inline:6px}#full{display:none}#bar .line{flex-wrap:wrap}#info{gap:5px}}
+@media(min-width:801px){#sideClose{display:none}}
+@media(max-width:800px) and (max-height:740px){#side{top:47px}}
+main{grid-template-columns:clamp(308px,23vw,370px) minmax(0,1fr)}
+.fields{padding:12px 14px;gap:8px;grid-template-columns:minmax(0,1fr) auto;align-items:end}
+.fields label,.fields select{min-width:0}
+.fields label:only-child,.fields label:first-child:has(+label[hidden]){grid-column:1/-1}
+.fields select{min-height:33px;padding:5px 6px}
+#guide{padding:0 14px 12px}
+#guide h2{color:#d7e2e4;font-size:13px;font-weight:600;margin:0 0 7px}
+#views{display:flex;flex-wrap:wrap;gap:3px}
+#views button{flex:auto;font-weight:550;min-width:0;padding:4px 7px;font-size:13px}
+#views button.active{background:#24493f;color:#a6f1d7}
+#guidance{margin-top:8px;line-height:1.42;font-size:13px;color:#c3d0d5}
+#referenceArea{background:#152130;border-block:1px solid #293d51;padding:11px 14px 12px}
+#referenceArea select{border:1px solid #385472;background:#182a3d;color:#d4e7fe;font-weight:600;margin:7px 0 0;font-size:14px}
+#refMeta{display:block;color:#aac0d7;margin-top:5px;font-size:12px}
+#referenceArea .line,.tools{justify-content:space-between}
+#side .title{display:flex;align-items:center;font-size:14px;font-weight:600;gap:8px}
+#side .title b{display:inline-grid;place-items:center;background:var(--b);color:#08251d;border-radius:4px;width:22px;height:22px;font-size:13px}
+#referenceArea .title b{background:var(--a);color:#12253c}
+#referenceArea .title{color:#e1eeff}
+#side .textLink{padding:1px 3px;min-height:23px;background:transparent;font-size:12px;font-weight:500;color:#b1d6ff;text-decoration:underline;text-underline-offset:3px;text-decoration-color:#6b84a4}
+#side .textLink:hover{color:#fff;text-decoration-color:currentColor}
+#side .tools{padding:10px 14px 7px;border:0;background:transparent}
+#side #count{margin:0;color:#a0b0b8;font-size:12px;font-weight:400}
+#side #pinRef{color:#afc2c7;text-decoration-color:#556b71}
+#side #pinRef:disabled{opacity:.55}
+#autoNote{color:#a7bfd9;font-size:12px;line-height:1.4}
+#list{scrollbar-gutter:auto;scrollbar-width:thin;padding:0 10px 15px}
+#list button{gap:9px;min-height:39px;padding:8px 9px;margin:2px 0;scroll-margin-block:6px}
+#list.grouped button{scroll-margin-block-start:46px}
+#list button strong{font-size:14px;line-height:1.25}
+#list button b{align-self:center;font-size:13px}
+#list button.visible{border-color:var(--by)}
+#list button.chosenB strong,#list button.chosenB b{color:#aff0dd}
+#list button.chosenA strong,#list button.chosenA b{color:#b4d7ff}
+#list button.chosenB .pin:before{content:'✓';color:var(--b);font-size:16px;font-weight:650}
+#list button.chosenA .pin:before{content:'A';color:var(--a);font-size:13px;font-weight:650}
+#list button.visible.chosenA{border-color:var(--a)}
+#list .pin{padding-right:3px}
+#list button em{display:block;font-size:12px;margin-top:2px}
+#list h2{padding-top:10px}
+#list .data{min-width:0;flex:1}
+#list .tip{color:#a0b5be;font-size:12px}
+#list button.chosenB small{color:#b8d7ce}
+#list button.chosenA small{color:#bbd1e8}
+#memo{padding:10px 14px 12px}
+#rack .compare span{display:flex;flex-direction:column;min-width:0;align-items:stretch}
+#rack .compare span strong{font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis}
+#rack .compare span small{line-height:1.35;font-size:12px;overflow:hidden;text-overflow:ellipsis}
+#rack .compare[data-show=A] b{color:var(--a);background:#233953}
+#rack .compare[data-show=B] b{color:var(--b);background:#19423a}
+#rack .compare.active b{color:#0e161b;background:var(--by)}
+#rack .compare.active[data-show=A]{background:#192838}
+#rack .compare{min-height:50px}
+#rack .compare.active small{color:#c1d0d4}
+#info .tag{font-family:inherit}
+#contextDialog p{color:#b9c9cd;font-size:13px}
+@media(min-width:1900px){
+ #side .fields select,#side .title,#side #views button,#side #reference,#side #list button strong{font-size:16px}
+ #side #refMeta,#side #guidance,#side #list button small,#side .textLink,#side #memo{font-size:15px}
+ #side .fields{padding:16px}#side #list button{min-height:46px}
+ #rack .compare span strong{font-size:16px}#rack .compare span small{font-size:14px}
+}
+@media(max-width:1100px){
+ main{grid-template-columns:286px minmax(0,1fr)}
+ #guide,#referenceArea,.fields,#side .tools{padding-inline:10px}
+ #guide h2,#guidance,#views button,#list button strong{font-size:12px}
+}
+@media(max-width:800px){
+ main{grid-template-columns:1fr}
+ #side{width:min(330px,94vw);padding-top:16px}
+ #rack .compare{padding:4px 6px;gap:4px}
+ #rack .compare span strong,#rack .compare span small{font-size:11px}
+ #sideClose{top:5px}
+}
+@media(max-height:740px){
+ #side .fields{gap:6px;padding-block:6px}
+ #referenceArea{padding-block:7px}
+ #side .tools{padding-block:6px 3px}
+ #guide{padding-bottom:7px}
+ #guide h2{display:none}
+ #side #guidance{font-size:12px;margin-top:5px}
+ #list button{min-height:35px;padding:6px 7px}
+ #rack .compare{min-height:42px}
+}
+@media(max-height:550px){
+ #side{overflow:auto;display:block}
+ #list{overflow:visible}
+ #side #memo{display:none}
+}
+</style>
+</head>
+<body data-view="B">
+<header>
+<div class="brand"><svg viewBox="0 0 32 36" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M16 2C14 9 4 15 4 22a12 12 0 0 0 24 0C28 15 18 9 16 2Z"/><path d="M4 23c7-8 12 6 24-2M9 26c4-3 9 5 15 0"/></svg><span><span id="brandName">Compare</span><small>Image viewer</small></span></div>
+<nav id="tabs" aria-label="Categories"></nav>
+<div><button id="import" title="Load another JSON catalog"><i data-icon="folder"></i><span class="importText">Open JSON</span></button><input id="file" type="file" accept=".json,application/json" hidden>
+<button class="icon" id="help" title="How to compare · ?" aria-label="Help"><i data-icon="help"></i></button><button id="full" class="icon" title="Full screen · F" aria-label="Full screen"><i data-icon="full"></i></button></div>
+</header>
+<main id="main">
+<aside id="side"><button id="sideClose">Close list</button>
+<div class="fields">
+<label>Scene<select id="scene"></select></label>
+<label><span id="qualityName">Quality</span><select id="quality" aria-label="Quality"></select></label>
+</div>
+<section id="guide" aria-labelledby="question">
+<h2 id="question">What would you like to compare?</h2>
+<div id="views" class="group" role="group" aria-label="Comparison"></div>
+<p id="guidance"></p>
+</section>
+<section id="referenceArea">
+<div class="line"><label class="title" for="reference"><b>A</b> Reference</label><button id="resetRef" class="textLink" hidden>Reset</button><span id="autoNote">Automatic</span></div>
+<label><select id="reference" aria-label="Reference A" aria-describedby="refMeta"></select></label>
+<small id="refMeta"></small>
+</section>
+<div class="tools"><strong class="title"><b>B</b> Variants <small id="count"></small></strong><button class="textLink" id="pinRef" title="Use this variant as the reference and advance">Pin B as A</button></div>
+<div id="list" aria-label="Variants for B"></div>
+<p id="memo"></p>
+</aside>
+<section id="work">
+<div id="bar">
+<div class="line"><button class="icon" id="menu" title="Toggle list · Tab" aria-label="Variants"><i data-icon="menu"></i></button>
+<div class="group" id="modes"><button data-mode="photo">Still</button><button data-mode="avg">Mean</button><button data-mode="clip">Clip</button></div>
+<button id="context" title="Locate this crop in the full reference">Locate crop</button>
+<button id="mask" title="Toggle the overlay · H">Overlay</button>
+</div>
+<div class="line"><button class="icon" id="focus" aria-label="Show detail" title="Center detail at 200% · D"><i data-icon="focus"></i><span class="extra">Detail</span></button>
+<div id="zooms" class="group"><button data-z="0">Fit</button><button data-z="1">100 %</button><button data-z="2">200 %</button><button data-z="4">400 %</button></div><small id="zoomActual"></small></div>
+</div>
+<div id="info" aria-live="polite">
+<div class="line"><span id="sideTag" class="tag">B</span><div class="caption"><strong id="now"></strong><small id="where"></small></div></div>
+<div id="stat"><div id="size"></div><div id="overlayTag"></div></div>
+</div>
+<div id="stage" tabindex="0" aria-label="Frame. Hold to compare or drag to pan.">
+<div id="plane"></div><span id="status" role="status">Loading…</span></div>
+<div class="transport" id="transport" hidden>
+<button id="play" aria-label="Play" title="Play or pause · K"><i data-icon="play"></i></button>
+<button id="prev" title="Previous frame · ," aria-label="Previous frame"><i data-icon="prev"></i></button>
+<button id="next" title="Next frame · ." aria-label="Next frame"><i data-icon="next"></i></button>
+<input id="frame" aria-label="Frame" type="range" min="0" max="0" value="0">
+<span id="time"></span><select id="fps" aria-label="Playback speed" title="Playback speed"><option value="2">2 fps</option><option value="5">5 fps</option><option selected value="10">10 fps</option><option value="15">15 fps</option><option value="20">20 fps</option></select>
+<span id="sync">Separate recordings</span>
+</div>
+<div id="rack">
+<button class="compare" data-show="A" title="Show A"><b>A</b><span></span></button><button id="flip" title="Switch A and B · Space"><i data-icon="flip"></i>Switch</button><button class="compare" data-show="B" title="Show B"><b>B</b><span></span></button>
+</div>
+<div id="tips"><span><kbd>Space</kbd> Switch</span><span><kbd>←</kbd> <kbd>→</kbd> Variant</span><span>Hold to compare</span><span>Drag to pan</span><span>Scroll to zoom</span></div>
+</section>
+</main>
+<dialog id="helpDialog"><div class="line"><h2>Comparing the same area</h2><button data-close>Close</button></div>
+<ul>
+<li>Pick a comparison. <b>A</b> shows the suggested reference. Click a row or use the arrow keys to change <b>B</b>. <b>All</b> includes every variant in the current format.</li>
+<li>Use <b>Pin B as A</b> to compare the current variant with the next one. You can also choose any A from the list. <b>Reset</b> restores automatic reference selection.</li>
+<li>Press <b>A</b> or <b>B</b> to show that side. Tap <b>Space</b> to switch, or hold the mouse button on the image for a temporary comparison. Drag to pan. Scroll to zoom around the pointer.</li>
+<li><b>0, 1, 2, 4</b> select Fit, 100%, 200% and 400%. <b>D</b> centers the detail at 200% when available. <b>F</b> toggles full screen. <b>Tab</b> toggles the list when the image has focus.</li>
+<li>In Clip mode use <b>K</b> to play or pause and <b>,</b> or <b>.</b> to step through frames. A and B share the same frame index. Separate recordings can differ in time. Playback speed depends on storage and decoding.</li>
+<li><b>Mean</b> shows a precomputed average. Press <b>H</b> to toggle the supplied overlay when available. Hover over the annotation for details.</li>
+<li><b>Locate crop</b> shows where a crop sits in the full reference. Close it to pan and zoom in the comparison.</li>
+<li>Choose <b>Open JSON</b> or drop a catalog onto the window to load a different list. Image paths are relative to this HTML file.</li>
+</ul></dialog>
+<dialog id="contextDialog"><div class="line"><h2 id="contextLabel"></h2><button data-close>Close</button></div><p>The outline marks the crop. Close this view to zoom or pan the comparison.</p><div id="contextBox"><img id="wide" alt="Full reference"><div id="zone"></div></div></dialog>
+<dialog id="errorDialog"><div class="line"><h2>Could not open the catalog</h2><button data-close>Close</button></div><p id="fileError"></p></dialog>
+<script id="data" type="application/json">__CATALOG__</script>
+<script>
+__CODE__
+</script>
+</body></html>

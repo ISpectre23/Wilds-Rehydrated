@@ -14,6 +14,9 @@ local function boot(missing)
     local holder={get_field=function(_,k) if k=="AdjustCollision" then h.unpack=h.unpack+1;return obj{_SettingParam=h.p} end end}
     local cam=obj{_IsRequestDisableCustomFilter=false,_MasterPlCamera=obj{_MiniComponents=holder}}
     h.cam=cam
+    h.hunter=obj{boss=false}
+    h.combat_calls=0
+    cam._MasterPlCamera._OwnerCharacter=h.hunter
     local meshes={get_size=function(a)return a.n end,n=0,add_ref=function()end}
     function h.add(name,v)
         local m=obj{name=name,value=v}
@@ -33,6 +36,11 @@ local function boot(missing)
             local a=h.actors[key] or {}
             return setmetatable({get_size=function()return #a end,add_ref=function()end},
                 {__index=function(_,k)return {[key]=a[k+1],dead=a[k+1].missing} end})
+        end,
+        get_IsCombatBoss=function(o)
+            h.combat_calls=h.combat_calls+1
+            if o.broken then error("Missing combat state") end
+            return o.boss
         end,
         ["get_Dither()"]=function() return h.depth end,
         ["requestDrawOffGimmickGlow()"]=function() h.glows=(h.glows or 0)+1 end,
@@ -72,7 +80,7 @@ local function boot(missing)
     }
     local function td(t)
         if missing==t then return end
-        return {get_field=function(_,n)if missing~=n then return {get_data=function()return tags[n] end} end end,
+        return {get_field=function(_,n)if missing~=n then return {get_data=function(_,o)if o then return o[n] end;return tags[n] end} end end,
             get_method=function(_,n)
                 if missing==n then return end
                 return {name=n,call=function(_,...)return methods[n](...) end,is_static=function()return true end}

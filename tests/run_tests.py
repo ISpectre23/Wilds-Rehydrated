@@ -16,6 +16,7 @@ def main():
 
     root = Path(__file__).resolve().parents[1]
     runpy.run_path(str(root / "tests/test_package_mod.py"), run_name="__main__")
+    runpy.run_path(str(root / "tests/test_comparison_viewer.py"), run_name="__main__")
     lua = LuaRuntime(encoding=None)
     location = (root / "reframework" / "autorun").as_posix().encode()
     lua.globals().package.path = location + b"/?.lua;" + lua.globals().package.path

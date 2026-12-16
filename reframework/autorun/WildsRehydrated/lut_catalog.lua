@@ -23,9 +23,10 @@ local function classify(path)
 end
 
 local MAX = 512
+local full_message = "LUT catalog is full; existing choices remain available."
 
 return function(fail)
-    local api = {}
+    local api = {full_message = full_message}
     local count, dirty, cached = 0, false, nil
     local paths = persistence.load("lut_catalog", function(data)
         local result = {}
@@ -58,7 +59,11 @@ return function(fail)
         if not key then return end
         local previous = paths[key]
         if not previous then
-            if count >= MAX then return end
+            if count >= MAX then
+                api.full = true
+                api.error = api.error or full_message
+                return
+            end
             count = count + 1
             previous = 0
         end
@@ -91,7 +96,7 @@ return function(fail)
         if not dirty then return true end
         local ok, err = persistence.save("lut_catalog", paths)
         if ok then
-            dirty, api.error = false, nil
+            dirty, api.error = false, api.full and full_message or nil
         else
             if fail then fail("Save LUT catalog", err) end
             api.error = "Could not save the LUT catalog. Retrying automatically. Check the REFramework log."

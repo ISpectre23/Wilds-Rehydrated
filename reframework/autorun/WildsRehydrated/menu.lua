@@ -594,28 +594,32 @@ local function draw_color(cfg, view, actions, counts, toggle)
         if lut and lut.custom_active then
             caution("Requirement: custom LUTs use REFramework's Enable Loose File Loader (LooseFileLoader section). Nothing to do if it's already set up.")
         end
-        if lut and lut.unavailable and next(lut.unavailable) then
+        if view.library_unsupported then
+            warning(view.library_error)
+        elseif lut and lut.unavailable and next(lut.unavailable) then
             warning("Some replacement LUTs could not be loaded. Neutral is used for those grades; your selections are kept.")
             subsection("Unavailable LUTs", false, function()
                 for id, reason in pairs(lut.unavailable) do text((choices.labels[choices.indices[id]] or id) .. ": " .. reason) end
             end)
         end
-        subsection("Custom LUT library", false, function()
-            note("Neutral is included with the game. Entries beginning with Custom are your own LUT files.")
-            note("Folder: natives/STM/wilds_rehydrated/custom_lut")
-            note("Export as Monster Hunter Wilds in ReShade LUT Baker, then copy the .tex.241106027 file here. Subfolders are supported.")
-            imgui.begin_disabled(not cfg.enabled)
-            if imgui.button("Refresh custom LUTs") then actions.refresh_custom_luts() end
-            hint("Discover added or removed files. Restart Wilds after replacing a LUT that has already been loaded.", "Refresh custom LUTs")
-            imgui.end_disabled()
-            if view.library_error then warning(view.library_error) end
-            if view.scanned then
-                note(("%d custom LUTs discovered"):format(#view.entries))
-                for _, entry in ipairs(view.entries) do
-                    note(entry.label); hint(entry.path:sub(#settings.directory+1), entry.label)
+        if not view.library_unsupported then
+            subsection("Custom LUT library", false, function()
+                note("Neutral is included with the game. Entries beginning with Custom are your own LUT files.")
+                note("Folder: natives/STM/wilds_rehydrated/custom_lut")
+                note("Export as Monster Hunter Wilds in ReShade LUT Baker, then copy the .tex.241106027 file here. Subfolders are supported.")
+                imgui.begin_disabled(not cfg.enabled)
+                if imgui.button("Refresh custom LUTs") then actions.refresh_custom_luts() end
+                hint("Discover added or removed files. Restart Wilds after replacing a LUT that has already been loaded.", "Refresh custom LUTs")
+                imgui.end_disabled()
+                if view.library_error then warning(view.library_error) end
+                if view.scanned then
+                    note(("%d custom LUTs discovered"):format(#view.entries))
+                    for _, entry in ipairs(view.entries) do
+                        note(entry.label); hint(entry.path:sub(#settings.directory+1), entry.label)
+                    end
                 end
-            end
-        end)
+            end)
+        end
         heading("Advanced: LUT overrides")
         note("Pick what replaces each of the game's LUTs individually, grouped by map. Overrides take priority over Global replacement.")
         toggle("Use LUT overrides", "use_lut_overrides", "Remember a choice for each of the game's LUTs, across zones and slots. Your choices are kept while this is off.", nil, lut_suspended)
@@ -681,7 +685,8 @@ local function draw_color(cfg, view, actions, counts, toggle)
         if lut and lut.restoration_failed then
             warning("LUT restoration is incomplete. Restart the game before updating or uninstalling the mod.")
         end
-        error_message("LUT catalog error", view.catalog_error)
+        if view.catalog_full then warning(view.catalog_error)
+        else error_message("LUT catalog error", view.catalog_error) end
         error_message("LUT replacement error", view.error or lut and lut.error, "Turn LUT replacement off and on to retry.")
         end_section()
     end
@@ -819,6 +824,17 @@ end
 
 local function draw_visibility(cfg,view,caps,counts,controls)
     if not section("visibility","Visibility & Glow",counts.visibility,false) then return end
+    local function combat()
+        if not caps.scenery_combat and not cfg.allow_scenery_fade_in_combat then
+            note("Allow fade in combat is unavailable.")
+            return
+        end
+        controls.checkbox("Allow fade in combat","allow_scenery_fade_in_combat")
+        hint("Let the game fade nearby scenery while you fight large monsters, so it doesn't block your view. Outside fights, scenery stays visible.","Allow fade in combat")
+        if not caps.scenery_combat then
+            warning("Combat detection is unavailable, so scenery stays visible in fights too.")
+        end
+    end
     local function self_only()
         imgui.begin_disabled(not caps.hunter_self and not cfg.hunter_fade_self_only)
         controls.checkbox("Apply only to your hunter","hunter_fade_self_only")
@@ -839,7 +855,8 @@ local function draw_visibility(cfg,view,caps,counts,controls)
     local function group(list)
         for _,c in ipairs(list) do
             if caps[c.cap] then
-                local children=c.cap=="hunter" and self_only or c.cap=="fur" and density or nil
+                local children=c.cap=="hunter" and self_only or c.cap=="fur" and density
+                    or c.cap=="scenery" and combat or nil
                 controls.toggle(c.label,c.key,c.description,children)
             else note(c.label.." is unavailable.") end
         end
@@ -848,7 +865,7 @@ local function draw_visibility(cfg,view,caps,counts,controls)
     local shadows=view.shadow_errors or {}
     local materials=view.material_errors or {}
     heading("Proximity fade")
-    error_message("Scenery fade error",errors.scenery)
+    error_message("Scenery fade error",errors.scenery or errors.scenery_hook or errors.combat)
     error_message("Character fade error",errors.birth_hook or errors.birth or errors.overlap or errors.prune)
     error_message("Monster fade error",errors.monster)
     if caps.monster and caps.small_monster==false then note("Small monster fade control is unavailable.") end
