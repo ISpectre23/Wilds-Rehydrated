@@ -6,7 +6,7 @@ local function method(owner,name)
 end
 local function equal(a,b)
     if type(a)=="number" and type(b)=="number" then
-        return math.abs(a-b)<=0.000001*math.max(1,math.abs(a),math.abs(b))
+        return math.abs(a-b)<=1e-7*math.max(math.abs(a),math.abs(b))
     end
     return a==b
 end

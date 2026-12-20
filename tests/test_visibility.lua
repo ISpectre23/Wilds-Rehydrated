@@ -34,6 +34,8 @@ test("failed character registration retries and selected actors stay owned",func
 end)
 
 test("scenery yields to combat only when both switches are enabled",function()
+    local now=1
+    os.clock=function() return now end
     local h=boot()
     h.cfg.allow_scenery_fade_in_combat=true
     h.tick(3)
@@ -47,7 +49,9 @@ test("scenery yields to combat only when both switches are enabled",function()
     h.cfg.allow_scenery_fade_in_combat=true
     h.depth._IsRequestedDisable=false;h.tick()
     assert(h.combat_calls==1 and h.depth._IsRequestedDisable)
-    h.hunter.boss=true;h.tick()
+    h.hunter.boss=true;h.depth._IsRequestedDisable=false;now=1.249;h.tick()
+    assert(h.depth._IsRequestedDisable and h.combat_calls==1)
+    now=1.25;h.tick()
     assert(not h.depth._IsRequestedDisable and h.combat_calls==2)
     h.cfg.allow_scenery_fade_in_combat=false;h.tick()
     assert(h.depth._IsRequestedDisable and h.combat_calls==2)
@@ -57,13 +61,33 @@ test("scenery yields to combat only when both switches are enabled",function()
     assert(not h.depth._IsRequestedDisable and h.combat_calls==3 and not h.v.pending())
     h.cfg.enabled=true;h.hunter.boss=false;h.tick()
     assert(h.depth._IsRequestedDisable)
-    h.cam._MasterPlCamera._OwnerCharacter=obj{boss=true};h.tick()
+    h.cam._MasterPlCamera._OwnerCharacter=obj{boss=true};now=1.5;h.tick()
     assert(not h.depth._IsRequestedDisable)
     h.cfg.disable_scenery_fade=false;h.tick()
     assert(not h.depth._IsRequestedDisable and h.combat_calls==5)
 end)
 
+test("a replacement camera manager forces a combat check even before the deadline",function()
+    local h=boot()
+    h.cfg.disable_scenery_fade=true
+    h.cfg.allow_scenery_fade_in_combat=true
+    h.hunter.boss=true
+    h.tick()
+    h.hunter.boss=false
+    h.tick(4)
+    assert(not h.depth._IsRequestedDisable and h.combat_calls==1)
+    local current=obj{_MasterPlCamera=h.cam._MasterPlCamera}
+    sdk.get_managed_singleton=function() return current end
+    h.tick()
+    assert(h.depth._IsRequestedDisable and h.combat_calls==2)
+    current=nil;h.tick()
+    current=h.cam;h.hunter.boss=true;h.tick()
+    assert(not h.depth._IsRequestedDisable and h.combat_calls==3)
+end)
+
 test("scenery reuses each camera wrapper but checks the current owner",function()
+    local now=2
+    os.clock=function() return now end
     local h=boot()
     local pins=0
     local function pin() pins=pins+1 end
@@ -71,15 +95,15 @@ test("scenery reuses each camera wrapper but checks the current owner",function(
     h.cfg.disable_scenery_fade=true
     h.cfg.allow_scenery_fade_in_combat=true
     h.tick(4)
-    assert(pins==1 and h.combat_calls==4)
+    assert(pins==1 and h.combat_calls==1)
     h.depth._IsRequestedDisable=false
     h.cam._MasterPlCamera._OwnerCharacter=obj{boss=true}
-    h.tick()
+    now=2.25;h.tick()
     assert(pins==1 and not h.depth._IsRequestedDisable)
     local replacement=obj{_OwnerCharacter=h.hunter}
     replacement.add_ref=pin
     h.cam._MasterPlCamera=replacement
-    h.tick(2)
+    now=2.5;h.tick(2)
     assert(pins==2 and h.depth._IsRequestedDisable)
     h.cfg.allow_scenery_fade_in_combat=false;h.tick()
     h.cfg.allow_scenery_fade_in_combat=true;h.tick()
@@ -87,6 +111,8 @@ test("scenery reuses each camera wrapper but checks the current owner",function(
 end)
 
 test("only a confirmed fight allows fading when detection is unavailable or fails",function()
+    local now=0
+    os.clock=function() now=now+.25;return now end
     local h=boot()
     h.cfg.disable_scenery_fade=true;h.cfg.allow_scenery_fade_in_combat=true
     h.tick()
@@ -120,6 +146,8 @@ test("scenery alone protects an equal request from the camera",function()
 end)
 
 test("combat and reset respect the source of outstanding camera requests",function()
+    local now=0
+    os.clock=function() now=now+.25;return now end
     for _,writer in ipairs({"none","another camera","game","external"}) do
         local h=boot()
         h.cfg.disable_scenery_fade=true
@@ -210,8 +238,8 @@ end)
 
 test("missing methods isolate controls and toggles round trip",function()
     local h=boot("getMaterialFloat")
-    assert(not h.m.caps.hair and h.s.caps.shadow)
-    h=boot("get_ShadowBlendBorder");assert(not h.s.caps.shadow and h.m.caps.fur)
+    assert(not h.m.caps.hair and h.s.caps.cascade_blend)
+    h=boot("get_ShadowBlendBorder");assert(not h.s.caps.cascade_blend and h.m.caps.fur)
     local cfg=settings.defaults()
     for _,list in ipairs({settings.proximity_controls,settings.dither_controls}) do
         for _,c in ipairs(list) do
@@ -275,7 +303,7 @@ test("activation staggers inventories and cancels an unfinished scan",function()
     local h=boot()
     local actors={}
     for i=1,60 do actors[i]=h.actor("Npc") end
-    h.cfg.disable_shadow_cascade_dithering=true;h.cfg.disable_npc_fade=true
+    h.cfg.custom_cascade_blend=true;h.cfg.cascade_blend=0;h.cfg.disable_npc_fade=true
     h.cfg.disable_hair_dithering=true
     h.tick(3)
     assert(h.searches==1 and not h.light_scans and not h.scans)
@@ -300,4 +328,21 @@ test("camera and small monster support degrade independently",function()
     assert(q.v.caps.monster and q.v.caps.small_monster and not q.v.caps.collision)
     assert(not e.active and q.p[near]==.2)
     q.v.reset();assert(e.active)
+end)
+
+test("losing the camera invalidates combat even if the same manager returns",function()
+    os.clock=function() return 1 end
+    local h=boot()
+    h.cfg.disable_scenery_fade=true
+    h.cfg.allow_scenery_fade_in_combat=true
+    h.hunter.boss=true
+    h.tick()
+    assert(not h.depth._IsRequestedDisable and h.combat_calls==1)
+    local singleton=sdk.get_managed_singleton
+    sdk.get_managed_singleton=function() return nil end
+    h.tick()
+    h.hunter.boss=false
+    sdk.get_managed_singleton=singleton
+    h.tick()
+    assert(h.depth._IsRequestedDisable and h.combat_calls==2)
 end)

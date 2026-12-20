@@ -345,6 +345,13 @@ test("slider resets use change and respect the game baseline",function()
     assert(h.controls["Reset##reset_height_fog_density"].disabled)
     h.click["Reset##reset_sdr_max_brightness"]=true;h.draw();assert(c.sdr_max_brightness==.9)
     h.click["Reset##reset_sdr_min_brightness"]=true;h.draw();assert(c.sdr_min_brightness==.5)
+    h.values["Min brightness"]=-2;h.values["Max brightness"]=20
+    h.draw();assert(c.sdr_min_brightness==-2 and c.sdr_max_brightness==20)
+    h.actions.original=function(k) if k=="sdr_max_brightness" then return 10 end end
+    h.click["Reset##reset_sdr_max_brightness"]=true;h.draw();assert(c.sdr_max_brightness==10)
+    h.values["Max brightness"]=.0001;h.draw()
+    h.values["Min brightness"]=.0002;h.draw()
+    assert(c.sdr_min_brightness==-2 and c.sdr_max_brightness==.0001)
 end)
 test("volumetric controls are independent of height fog",function()
     local h=boot()
@@ -357,16 +364,35 @@ test("volumetric controls are independent of height fog",function()
     assert(h.titles.bloom_fog=="Bloom & Fog  (1 on)" and not h.controls["Exposure mode"])
 end)
 
-test("fog resets ignore local game values outside the global slider ranges",function()
+test("fine sliders keep precision for small changes and reset states",function()
+    local h=boot()
+    h.view.caps={height_fog_opacity=true,volumetric_fog_draw_distance=true,contrast=true}
+    h.cfg.custom_height_fog_opacity=true;h.cfg.custom_volumetric_fog_draw_distance=true;h.cfg.custom_contrast=true
+    h.actions.original=function(k) if k=="contrast" then return .3 end end
+    h.values.Contrast=.3001
+    h.draw()
+    assert(h.controls["Fog opacity"].format=="%.4f")
+    assert(h.controls["Volumetric distance"].format=="%.4fx")
+    assert(h.controls.Contrast.format=="%.4f" and h.cfg.contrast==.3001)
+    assert(not h.controls["Reset##reset_contrast"].disabled)
+end)
+
+test("fog resets allow a local value beyond the bar but respect input limits",function()
     local h=boot()
     h.view.caps={height_fog_start_distance=true,volumetric_fog_start_distance=true}
     h.cfg.custom_height_fog_start_distance=true;h.cfg.custom_volumetric_fog_start_distance=true
     h.cfg.height_fog_start_distance=123;h.cfg.volumetric_fog_start_distance=12
     h.actions.original=function(k) return ({height_fog_start_distance=-1000,volumetric_fog_start_distance=-30})[k] end
     h.draw()
-    assert(h.controls["Reset##reset_height_fog_start_distance"].disabled and h.ranges["Fog start distance"][1]==0)
-    assert(h.controls["Reset##reset_volumetric_fog_start_distance"].disabled and h.ranges["Near fade"][1]==-10)
-    assert(h.cfg.height_fog_start_distance==123 and h.cfg.volumetric_fog_start_distance==12)
+    assert(not h.controls["Reset##reset_height_fog_start_distance"].disabled and h.ranges["Fog start distance"][1]==0)
+    assert(not h.controls["Reset##reset_volumetric_fog_start_distance"].disabled and h.ranges["Near fade"][1]==-10)
+    h.click["Reset##reset_height_fog_start_distance"]=true
+    h.click["Reset##reset_volumetric_fog_start_distance"]=true
+    h.draw()
+    assert(h.cfg.height_fog_start_distance==-1000 and h.cfg.volumetric_fog_start_distance==-30)
+    h.actions.original=function()return -1e15 end
+    h.draw()
+    assert(h.controls["Reset##reset_height_fog_start_distance"].disabled)
 end)
 
 test("density slider reports active edits and the release frame",function()
@@ -526,5 +552,76 @@ test("every menu binding points to a validated setting",function()
     for _,group in ipairs({settings.proximity_controls,settings.dither_controls}) do
         for _,option in ipairs(group) do binding(option.key) end
     end
+    for _,context in ipairs(settings.vignette_situations) do
+        binding(context.key);binding(context.key.."_mode")
+    end
     for key in pairs(defaults) do assert(seen[key],"Missing menu binding: "..key) end
+end)
+
+test("lens, film and shadow controls keep typed values, reset and count overrides once",function()
+    for _,width in ipairs({300,940}) do
+        local h=boot({width=width})
+        local c=h.cfg
+        h.view.caps={vignette=true,vignette_strength=true,film_grain=true,shadow_variance=true,cascade_blend=true}
+        c.custom_vignette_strength=true;c.vignette_strength_global_enabled=true
+        c.custom_shadow_variance=true;c.custom_cascade_blend=true;c.custom_film_grain=true
+        local limits={
+            {"Shadow variance","shadow_variance",5,4,1},{"Cascade blend","cascade_blend",.3,.2,.2},
+            {"Global vignette strength value","vignette_strength_global",1.3,1,.3},
+            {"Tent vignette strength","vignette_strength_tent",1.4,1,.7},
+            {"Title screen and cutscenes vignette strength","vignette_strength_cinematic",1.2,1,.45},
+            {"Grain strength","grain_strength",1024,16,.25},{"Color noise","color_noise",-2,16,.25},
+            {"Grain density","grain_density",.2,1,.5},{"Grain contrast","grain_contrast",50,16,1},
+            {"Grain amount","grain_amount",24,1,.015},{"Grain size","grain_size",5000,64,1}}
+        h.draw()
+        assert(h.controls["Grain amount"].format=="%.6f" and h.ranges["Grain strength"][1]==0)
+        assert(h.ranges["Color noise"][1]==0 and h.ranges["Grain amount"][1]==0)
+        assert(h.ranges["Grain size"][1]==1 and h.ranges["Grain density"][1]==0)
+        assert(h.ranges["Grain contrast"][1]==.0001)
+        h.values["Grain amount"]=.000001;h.values["Grain strength"]=.005
+        h.draw()
+        assert(c.grain_amount==.000001 and c.grain_strength==.005)
+        assert(h.labels["LENS & FILM"] and h.labels.SHADOWS and not h.controls["Tent vignette strength"])
+        assert(h.titles.image:find("2 on") and h.titles.visibility:find("2 on"))
+        h.values["Tent vignette strength mode"]=2
+        h.draw()
+        assert(c.vignette_strength_tent_mode==1 and not h.controls["Tent vignette strength"])
+        h.values["Tent vignette strength mode"]=3
+        h.values["Title screen and cutscenes vignette strength mode"]=3
+        for _,r in ipairs(limits) do h.values[r[1]]=r[3] end
+        h.draw()
+        for _,r in ipairs(limits) do
+            assert(c[r[2]]==r[3] and h.ranges[r[1]][2]==r[4],r[1])
+            local format=r[2]=="shadow_variance" and "%.2fx" or r[2]=="grain_size" and "%.0f" or r[2]=="grain_amount" and "%.6f" or "%.4f"
+            assert(h.controls[r[1]].format==format,r[1])
+            h.click["Reset##reset_"..r[2]]=true
+        end
+        h.draw()
+        for _,r in ipairs(limits) do assert(c[r[2]]==r[5],r[1]) end
+        h.values["Shadow variance"]=1e12;h.values["Grain contrast"]=0;h.values["Grain size"]=11.7
+        c.disable_vignette=true;h.draw()
+        assert(c.shadow_variance==65536 and c.grain_size==12 and c.grain_contrast==.0001)
+        assert(h.controls["Custom vignette strength"].disabled and h.titles.image:find("2 on"))
+        assert(not h.controls["Disable shadow cascade dithering"])
+    end
+end)
+
+test("vignette status follows the situation and surfaces camera conflicts and variance errors",function()
+    for _,label in ipairs({"Global","Tent","Title screen and cutscenes","Unknown"}) do
+        local h=boot({width=940})
+        h.view.caps={vignette=true,vignette_strength=true,shadow_variance=true}
+        h.cfg.custom_vignette_strength=true
+        h.view.vignette_situation=label
+        h.view.vignette_conflict=true
+        h.view.shadow_errors={variance="Variance rejected"}
+        h.draw()
+        assert(not not h.labels["Current situation: "..label]==(label~="Unknown"))
+        local warning
+        for text,color in pairs(h.colors) do
+            if text:find("Vignette controls are paused",1,true) and color==RED then warning=true end
+        end
+        assert(warning)
+        assert(h.colors["Shadow error. See Error details for more information."]==RED)
+        assert(h.labels["Variance rejected"])
+    end
 end)

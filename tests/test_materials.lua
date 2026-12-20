@@ -205,7 +205,7 @@ test("outfits sharing feather names or a body mesh keep their own materials",fun
     local stock=h.add("ch07_000_0000_feather",1)
     stock.go.name="Body_500"
     local alternate=h.add("ch07_000_0000_feather",1)
-    alternate.go.name="Body_001"
+    alternate.go.name="Body_002"
     local reused=h.add("ch07_000_0000_feather2",1)
     reused.file="Art/Model/Character/ch07/000/0090/ch07_000_0090.mesh"
     local extra=h.add("ch07_000_0000_feather3",1)
@@ -348,4 +348,76 @@ test("fur with an invalid or unreadable cutoff keeps its dither",function()
     assert(broken.value==1 and not broken.dither_writes and not broken.writes)
     assert(missing.value==1 and not missing.dither_writes and not missing.writes)
     assert(normal.value==0 and not next(h.failures))
+end)
+
+test("outfit and layer select the thin endpoint at discovery and on edits",function()
+    local h=boot()
+    local function plume(file,body,layer)
+        local m=h.add("ch07_000_0000_feather"..layer,1)
+        m.alpha=.1;m.go.name=body
+        m.file=string.format("Art/Model/Character/ch07/000/%04d/ch07_000_%04d.mesh",file,file)
+        return m
+    end
+    local normal={plume(0,"Body_001","")}
+    for i=2,6 do
+        for _,k in ipairs({"","2"}) do normal[#normal+1]=plume(i*10,"Body_00"..(i+1),k) end
+    end
+    local wrong=plume(50,"Body_005","")
+    local a,b=plume(150,"Body_016",""),plume(150,"Body_016","2")
+    local other=plume(150,"Body_016","4")
+    h.cfg.disable_fur_and_feather_dithering=true;h.cfg.feather_density=0;h.tick(20)
+    local function check(m,to)
+        assert(m.value==0 and math.abs(m.alpha-to)<1e-6,m.go.name..m.name)
+    end
+    for _,m in ipairs(normal) do check(m,.65) end
+    check(a,.55);check(b,.50)
+    assert(wrong.value==1 and other.value==1)
+    local c=plume(150,"Body_016","3")
+    h.hooks.doAwakeBefore[1]({nil,obj{go={["via.render.Mesh"]=c}}});h.tick(4);check(c,.55)
+    local function edit(v) h.cfg.feather_density=v;h.m.density_changed();h.tick() end
+    edit(-1);check(a,1.001);check(b,.90);check(c,1.001);check(normal[1],1.001)
+    edit(-1.25);check(b,1)
+    edit(-1.2525);check(b,1.001)
+    edit(17/7);check(b,0);check(c,0)
+    edit(.5);check(a,.325);check(b,.30);check(c,.325)
+    edit(1);check(a,.10);check(b,.10);check(c,.10)
+    edit(2);check(a,.03);check(b,.03);check(c,.03)
+    b.alpha=.6
+    h.m.reset()
+    assert(a.value==1 and b.value==1 and c.value==1 and a.alpha==.10 and b.alpha==.6 and c.alpha==.10)
+end)
+
+test("late Alabaster plumes preserve matching values and independent external edits",function()
+    for _,mode in ipairs({"nothing","same","external"}) do
+        local h=boot()
+        h.cfg.disable_fur_and_feather_dithering=true
+        h.cfg.feather_density=0
+        h.tick(4)
+        local m=h.add("ch07_000_0000_feather3",1)
+        m.go.name="Body_016"
+        m.file="Art/Model/Character/ch07/000/0150/ch07_000_0150.mesh"
+        m.alpha=.1
+        local target=string.unpack("f",string.pack("f",.55))
+        local source=obj{go={["via.render.Mesh"]=m}}
+        h.hooks.doAwakeBefore[1]({nil,source})
+        -- Inspect the values supplied by the game after material setup.
+        if mode=="same" then m.value,m.alpha=0,target end
+        h.tick(3)
+        assert(m.value==0 and m.alpha==target)
+        if mode=="same" then
+            assert(not m.dither_writes and not m.writes)
+        else
+            assert(m.dither_writes==1 and m.writes==1)
+        end
+        if mode=="external" then m.value,m.alpha=.7,.42 end
+        h.cfg.disable_fur_and_feather_dithering=false;h.tick(3)
+        if mode=="nothing" then
+            assert(m.value==1 and m.alpha==.1)
+        elseif mode=="same" then
+            assert(m.value==0 and m.alpha==target and not m.dither_writes and not m.writes)
+        else
+            assert(m.value==.7 and m.alpha==.42)
+        end
+        assert(not next(h.failures))
+    end
 end)

@@ -62,7 +62,12 @@ local function boot(missing)
         ["get_Name()"]=function(o)return o.name end,
         get_Valid=function(o)return not o.dead end,
         get_Enabled=function(o)return not o.off end,
-        get_ShadowBlendBorder=function(o)return o.value end,
+        get_ShadowBlendBorder=function(o) h.border_reads=(h.border_reads or 0)+1;return o.value end,
+        get_ShadowVarianceScale=function()return h.scale or 1 end,
+        set_ShadowVarianceScale=function(_,v)
+            if not h.reject_scale then h.scale=v end
+            h.scale_writes=(h.scale_writes or 0)+1
+        end,
         set_ShadowBlendBorder=function(o,v) if not o.reject then o.value=v end end,
         getMesh=function(o)return o end,get_ResourcePath=function(o)return o.file or "test.mesh" end,
         get_MaterialNum=function(o)return o.count or 1 end,getMaterialName=function(o)h.names=(h.names or 0)+1;return o.name end,

@@ -135,9 +135,10 @@ def main():
     else:
         assert metadata.get("Version") == version, "modinfo.ini version must match the script"
     assert metadata.get("Name") == "Wilds Rehydrated"
+    assert metadata.get("Screenshot") == "thumbnail.png", "modinfo.ini must set Screenshot=thumbnail.png"
 
     # Files shared by release and preview packages.
-    files = [modinfo, root / LICENSE_ENTRY, entrypoint,
+    files = [modinfo, root / LICENSE_ENTRY, root / "thumbnail.png", entrypoint,
              root / "reframework/autorun/WildsRehydrated/custom_luts.lua",
              root / "reframework/autorun/WildsRehydrated/hooks.lua",
              root / "reframework/autorun/WildsRehydrated/interval.lua",

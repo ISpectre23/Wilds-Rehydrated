@@ -49,3 +49,12 @@ test("display events bypass the interval and inactive output stays idle",functio
     now=10;h.tick();assert(h.calls==calls)
     os.clock=previous
 end)
+
+test("a narrow negative lower limit survives readback and restores",function()
+    local h=boot()
+    h.cfg.custom_sdr_brightness=true;h.cfg.sdr_min_brightness=-.0000005;h.cfg.sdr_max_brightness=0
+    h.tick()
+    assert(h.display.OutputLowerLimit==-.0000005 and h.display.OutputUpperLimit==0)
+    h.output.reset()
+    assert(h.display.OutputLowerLimit==0 and h.display.OutputUpperLimit==1)
+end)

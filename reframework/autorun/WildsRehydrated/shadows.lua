@@ -1,4 +1,4 @@
--- Directional light cascade blending ---------------------------------------
+-- Shadow variance and cascade blending ---------------------------------------
 local managed=require("WildsRehydrated/managed")
 local hooks=require("WildsRehydrated/hooks")
 local interval=require("WildsRehydrated/interval")
@@ -50,13 +50,42 @@ return function(cfg,view,fail)
     local enabled=method(light,"get_Enabled")
     local light_start=method("app.ShadowDistanceController","start()")
     local light_field=field("app.ShadowDistanceController","_Light")
-    caps.shadow=not not (lt and border and set_border and enabled and valid and find and current and light_start and light_field and storage and sdk.to_managed_object)
-    local scan=interval(.75)
+    local scale=method("via.render.LightRenderer","get_ShadowVarianceScale")
+    local set_scale=method("via.render.LightRenderer","set_ShadowVarianceScale")
+    local settings=method("app.ShadowDistanceController","applyShadowSettings()")
+    caps.shadow_variance=not not (scale and set_scale)
+    caps.cascade_blend=not not (lt and border and set_border and enabled and valid and find and current and light_start and light_field and storage and sdk.to_managed_object)
+    local scan,variance_retry=interval(.75),interval(.75)
+    local failed_scale
     local lights={}
     local was_on,discover,changed=false,false,false
-    local function change_border(o,v)
-        set_border:call(o,v)
-        assert(border:call(o)==v,"The light rejected the shadow blend border.")
+    local variance={}
+    local last_blend,last_scale=nil,false
+    -- Keep the actual float read back from the engine for exact ownership
+    -- checks. A failed readback leaves the write pending for the next tick.
+    local function assign(r,get,set,o,value)
+        r.pending=value
+        set:call(o,value+0.0)
+        local result=get:call(o)
+        assert(finite(result) and math.abs(result-value)<=1e-7*math.abs(value),"Shadow value readback mismatch.")
+        r.last,r.pending=result,nil
+    end
+    local function adjust(r,get,set,o,target,multiply)
+        if not target and not r.before then return end
+        local v=get:call(o)
+        assert(finite(v),"Invalid shadow value.")
+        if r.pending then
+            if math.abs(v-r.pending)<=1e-7*math.abs(r.pending) then r.last=v end
+            r.pending=nil
+        end
+        if v~=r.last then r.before,r.last=nil,nil end
+        local base=r.before or v
+        local value=target and (multiply and base*target or target) or base
+        if v~=value and math.abs(v-value)>1e-7*math.abs(value) then
+            r.before=base
+            assign(r,get,set,o,value)
+        end
+        if value==base then r.before,r.last=nil,nil end
     end
     local function remember(o)
         if not o or not valid:call(o) then return end
@@ -69,22 +98,8 @@ return function(cfg,view,fail)
     local function refresh_light(id,r,on)
         local o=r.object
         if not valid:call(o) then lights[id]=nil;return end
-        if on and enabled:call(o) then
-            local v=border:call(o)
-            assert(finite(v),"Invalid shadow blend border.")
-            if v~=0 then
-                r.before=v
-                change_border(o,0.0)
-            end
-        else
-            if r.before then
-                local v=border:call(o)
-                assert(finite(v),"Invalid shadow blend border.")
-                if v==0 then change_border(o,r.before) end
-                r.before=nil
-            end
-            if not on then lights[id]=nil end
-        end
+        adjust(r,border,set_border,o,on and enabled:call(o) and cfg.cascade_blend)
+        if not on then lights[id]=nil end
     end
     local function register_light(controller)
         if controller and valid:call(controller) then
@@ -92,11 +107,33 @@ return function(cfg,view,fail)
             if o then remember(o);changed=true else discover=true end
         end
     end
+    -- Hand the light back before a game update. Even a write equal to our
+    -- override then becomes the new baseline, while a no-op preserves it.
+    local function release_light(controller)
+        local o=controller and valid:call(controller) and read(controller,"_Light")
+        local r=o and lights[address(o)]
+        if r and valid:call(o) then adjust(r,border,set_border,o,nil) end
+        changed=true
+    end
+    local writers=hooks(function(job)
+        if not settings then return end
+        sdk.hook(settings,function(args)
+            if stopped or not cfg.enabled or not (was_on or last_scale) then return end
+            job.observe()
+            if was_on then guarded("writer",release_light,sdk.to_managed_object(args[2])) end
+            if variance.before then
+                guarded("variance",adjust,variance,scale,set_scale,nil,nil)
+                last_scale=nil
+            end
+        end,nil)
+    end,function(e) problem("writer",e) end)
     -- The controller has resolved its directional light when start returns.
     local starts=hooks(function(job)
         sdk.hook(light_start,function(args)
             if was_on and not stopped and cfg.enabled and job.observe() then
-                storage().distance=sdk.to_managed_object(args[2])
+                local controller=sdk.to_managed_object(args[2])
+                storage().distance=controller
+                guarded("writer",release_light,controller)
             end
         end,function(v)
             if was_on and not stopped and cfg.enabled then
@@ -114,7 +151,8 @@ return function(cfg,view,fail)
             if not starts.ready() then return end
             discover=true
         end
-        if on and not scan.due(not was_on or changed) then return end
+
+        last_blend=on and cfg.cascade_blend
         was_on,changed=on,false
         if on and discover then
             view.visibility_inventory=true
@@ -136,13 +174,30 @@ return function(cfg,view,fail)
 
     local busy=false
     function api.tick()
-        if not busy and not active("disable_shadow_cascade_dithering") then return end
-        local shadows=caps.shadow and active("disable_shadow_cascade_dithering")
+        local shadows=caps.cascade_blend and active("custom_cascade_blend")
+        local value=caps.shadow_variance and active("custom_shadow_variance") and cfg.shadow_variance or false
+        if not busy and not shadows and not value then return end
+        if (shadows or value) and writers.info.state=="idle" then writers.request(true) end
+        if value~=last_scale then
+            if not errors.variance or value~=failed_scale or stopped or variance_retry.due() then
+                if guarded("variance",adjust,variance,scale,set_scale,nil,value,true) then
+                    last_scale,failed_scale=value,nil
+                else
+                    last_scale,failed_scale=nil,value
+                    variance_retry.due(true)
+                end
+            end
+        end
         if shadows and not was_on and view.visibility_inventory then
             starts.request(true)
-        elseif shadows or was_on or next(lights) then guarded("shadow",update_lights,shadows)
+        elseif shadows or was_on or next(lights) then
+            -- A skipped retry must not clear the warning or delay a new selection.
+            local force=stopped or shadows~=was_on or shadows and last_blend~=cfg.cascade_blend
+            if scan.due(force or changed and not errors.shadow) then
+                guarded("shadow",update_lights,shadows)
+            end
         end
-        busy=shadows or was_on or next(lights)~=nil
+        busy=value~=false or last_scale~=false or variance.before~=nil or shadows or was_on or next(lights)~=nil
     end
     function api.pending() return busy end
     function api.reset() stopped=true;api.tick() end

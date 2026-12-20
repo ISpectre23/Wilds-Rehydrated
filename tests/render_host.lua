@@ -8,13 +8,23 @@ local function boot(missing)
         render={LensDistortionSetting=0,BloomEnable=true},tone={LocalExposureType=1,EV=2,AutoExposure=0,
         Contrast=.3,TonemapEnable=true},height_fog={Enabled=true,Density=.5,StartDistance=20,MaxOpacity=0},
         bloom={Threshold=10,OutputRatio=.1},stage="app.GameStateType.cIngame",event=false}
+    local function held() end
+    h.add_ref=held
+    h._MasterPlCamera={add_ref=held,_OwnerCharacter={add_ref=held,IsInAllTent=false}}
+    h.tone.Vignetting,h.tone.VignettingBrightness=4,.7
+    h.film={Enabled=false,BlendRate=.5,NoisePower=.25,NoisePowerCroma=.25,NoiseSize=1,
+        NoiseContrast=1,NoiseDensity=.5,RandomUVOffset=true,add_ref=held}
+    h.ldr={FilmGrain=h.film}
     local function td(name)
         if name==missing then return end
         if h.types[name] then return h.types[name] end
         local t={name=name}
         h.types[name]=t
         function t:get_runtime_type() return name end
-        function t:get_field(key) return {get_data=function(_,o) return o[key] end} end
+        function t:get_field(key)
+            if key==missing then return end
+            return {get_data=function(_,o) return o[key] end}
+        end
         function t:get_method(key)
             if key==missing then return end
             return {owner=name,method=key,is_static=function() return true end,call=function(_,o,v)
@@ -23,6 +33,7 @@ local function boot(missing)
                 if key=="get_CurrentScene" then return h end
                 if key=="findComponents(System.Type)" then h.scans=h.scans+1;return {get_elements=function() return {h.global,h.box,h.height,h.inactive} end} end
                 if key=="get_Valid" or key=="get_Valid()" then
+                    assert(o.NoiseSize==nil,"Film grain is not a component")
                     o.visits=(o.visits or 0)+1
                     return not o.invalid
                 end
@@ -32,6 +43,7 @@ local function boot(missing)
                     if v=="via.render.VolumetricFogControl" then return h.control end
                     if v=="via.render.SoftBloom" then return h.bloom end
                     if v=="via.render.Fog" then return h.height_fog end
+                    if v=="via.render.LDRPostProcess" then return h.ldr end
                     if v=="via.render.ToneMapping" then return h.tone end
                 end
                 if key=="get_CurrentGameStateType()" then return td(h.stage) end
@@ -63,15 +75,24 @@ local function boot(missing)
     end
     thread={get_hook_storage=function() return store end}
     sdk={find_type_definition=td,get_primary_camera=function() return h.camera or h end,
-        get_managed_singleton=function() return h end,to_managed_object=function(o) return o end,
+        get_managed_singleton=function() return h end,to_managed_object=function(o) return o end,to_ptr=function(o) return o end,
         hook=function(m,pre,post)
             h.hooks[m.method:find("^registerComponent") and m.method or m.owner]={pre,post}
             if m.owner=="ace.PostEffect.cExposureController" then h.pre,h.post=pre,post end
         end}
-    re={on_frame=function(fn) h.frame=fn end}
+    re={on_frame=function(fn)
+        h.frame=fn
+        if not h.delay then fn();fn() end
+    end}
     local managed=require("WildsRehydrated/managed")
     managed.get_type_definition=function(v) return v end
-    managed.set_field=function(o,k,v) o[k]=v end
+    managed.set_field=function(o,k,v)
+        local property=k:sub(2)
+        if h.reject_field==k or h.reject==property then return end
+        h.fields=h.fields or {}
+        h.fields[k]=(h.fields[k] or 0)+1
+        if k:find("^_Vignetting") then o[k]=v else o[property]=v end
+    end
     local function fail(k,e) h.errors[k]=tostring(e) end
     h.properties=require("WildsRehydrated/render_properties")(h.cfg,h.view,fail)
     h.output=require("WildsRehydrated/display")(h.cfg,h.view,fail)
@@ -107,9 +128,11 @@ local function boot(missing)
         local methods=h.hooks["ace.PostEffect.c"..name.."Controller"]
         list[0],list[1]=o,second
         local ctrl={["_"..prefix.."Count"]=second and 2 or 1,["_"..prefix.."s"]=list}
+        if name=="FilmGrain" then ctrl._LDRPostProcesses=list end
         methods[1]({[2]=ctrl,[3]=values})
         for i=0,second and 1 or 0 do
-            for key,v in pairs(values) do list[i][key]=v end
+            local object=name=="FilmGrain" and list[i].FilmGrain or list[i]
+            for key,v in pairs(values) do object[key:gsub("^_Vignetting","Vignetting")]=v end
         end
         if methods[2] then methods[2](0) end
     end

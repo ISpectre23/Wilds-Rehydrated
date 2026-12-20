@@ -1,6 +1,6 @@
 -- Settings and persistence --------------------------------------------------
 local NAME = "Wilds Rehydrated"
-local VERSION = "6.0.0-preview.20"
+local VERSION = "6.0.0-preview.23"
 local settings = require("WildsRehydrated/settings")
 local preset_files = require("WildsRehydrated/preset_files")
 local persistence = require("WildsRehydrated/persistence")
@@ -93,10 +93,10 @@ local function render()
     if not running then return end
     if ready then lut.tick() end
     exposure.tick()
-    -- The exposure hook and both render updates share one camera decision.
-    scene.checked=false
     display.tick()
     local properties_ok=run("Render properties",render_properties.tick)
+    -- Exposure, LUTs and vignette share one camera decision per render.
+    scene.checked=false
     -- Characters, lights and meshes take turns querying the scene.
     local visibility_ok=run("Visibility",visibility.tick)
     local shadows_ok=run("Shadows",shadows.tick)

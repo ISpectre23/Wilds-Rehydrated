@@ -23,7 +23,7 @@ def rejected(source, modules, mode, missing):
         (root / "reframework/autorun/WildsRehydrated.lua").write_text(
             f'local VERSION = "{version}"\n', encoding="utf-8")
         (root / "modinfo.ini").write_text(
-            f"Name=Wilds Rehydrated\nVersion={version}\n", encoding="utf-8")
+            f"Name=Wilds Rehydrated\nVersion={version}\nScreenshot=thumbnail.png\n", encoding="utf-8")
         for name in modules:
             (root / name).write_text("return {}\n", encoding="utf-8")
         folder = "previews/6.0.0" if mode == "--preview" else ""
@@ -129,6 +129,8 @@ def check_archive_contents(source=SOURCE):
     fonts = Path("reframework/fonts/WildsRehydrated")
     license_entry = autorun / "WildsRehydrated/LICENSE.txt"
     license_bytes = (ROOT / "LICENSE").read_bytes()
+    thumbnail = (ROOT / "thumbnail.png").read_bytes()
+    assert b"Screenshot=thumbnail.png" in (ROOT / "modinfo.ini").read_bytes().splitlines()
     font_hashes = {
         "WildsRehydratedTitle.ttf": "979c11c2c0a3f55093049d6c1929fa16731b93fa8d3549e14fa95531b12d80ec",
         "OFL.txt": "c1408138e7680ce7c22503752f31c3690d3b021694b0d1304b457b0cfec06643",
@@ -136,7 +138,7 @@ def check_archive_contents(source=SOURCE):
     for name, digest in font_hashes.items():
         assert sha256((ROOT / fonts / name).read_bytes()).hexdigest() == digest
     expected = {
-        Path("modinfo.ini"), license_entry, entrypoint,
+        Path("modinfo.ini"), license_entry, Path("thumbnail.png"), entrypoint,
         autorun / "WildsRehydrated/exposure.lua", autorun / "WildsRehydrated/display.lua",
         autorun / "WildsRehydrated/render_properties.lua", autorun / "WildsRehydrated/shadows.lua",
         autorun / "WildsRehydrated/visibility.lua", autorun / "WildsRehydrated/materials.lua",
@@ -158,6 +160,7 @@ def check_archive_contents(source=SOURCE):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"return {}" if name.suffix == ".lua" else b"fixture")
         (root / "LICENSE").write_bytes(license_bytes)
+        (root / "thumbnail.png").write_bytes(thumbnail)
         packager = runpy.run_path(str(tool))
         package = packager["main"]
         header = packager["LUA_HEADER"]
@@ -174,7 +177,7 @@ def check_archive_contents(source=SOURCE):
                 parsed.append(args[1])
                 assert args[0] == "-p" and (cwd / args[1]).read_bytes().startswith(header)
 
-        metadata = b"Name=Wilds Rehydrated\r\nVersion=6.0.0\r\nDescription=Keep this.\r\n"
+        metadata = b"Name=Wilds Rehydrated\r\nVersion=6.0.0\r\nDescription=Keep this.\r\nScreenshot=thumbnail.png\r\n"
         (root / "modinfo.ini").write_bytes(metadata)
         for preview in (False, True):
             version = "6.0.0-preview.6" if preview else "6.0.0"
@@ -185,8 +188,16 @@ def check_archive_contents(source=SOURCE):
                  patch.dict(package.__globals__, compiler=lambda _: ("luac", "Lua 5.4.3"), run_luac=fake_luac), \
                  patch("pathlib.Path.home", return_value=Path("/fixture/home-dir")), \
                  patch("getpass.getuser", return_value="fixture_account"):
+                config = root / "modinfo.ini"
+                config.write_bytes(metadata.replace(b"thumbnail.png", b"missing.png"))
+                try:
+                    package()
+                except AssertionError as error:
+                    assert str(error) == "modinfo.ini must set Screenshot=thumbnail.png"
+                else:
+                    raise AssertionError("Invalid Fluffy screenshot reference was accepted")
+                config.write_bytes(metadata)
                 if not preview:
-                    config = root / "modinfo.ini"
                     config.write_bytes(metadata.replace(b"6.0.0", b"6.0.1"))
                     try:
                         package()

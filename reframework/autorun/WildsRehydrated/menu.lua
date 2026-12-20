@@ -324,7 +324,8 @@ local function active_counts(cfg, view)
     local volumetric_fog=c.volumetric_fog and cfg.disable_volumetric_fog
     local height_fog=c.height_fog and cfg.disable_height_fog
     local sdr=view.hdr=="SDR"
-    local visibility=count(c.gather_glow and cfg.disable_gathering_glow)
+    local visibility=count(c.gather_glow and cfg.disable_gathering_glow,
+        c.shadow_variance and cfg.custom_shadow_variance,c.cascade_blend and cfg.custom_cascade_blend)
     for _,list in ipairs({settings.proximity_controls,settings.dither_controls}) do
         for _,v in ipairs(list) do
             if c[v.cap] and cfg[v.key] and (v.cap~="hunter" or not cfg.hunter_fade_self_only or c.hunter_self) then
@@ -335,6 +336,8 @@ local function active_counts(cfg, view)
     return {visibility=visibility,color=count(luts, luts and cfg.use_lut_overrides),
         image=count(c.fxaa and cfg.disable_fxaa,c.contrast and cfg.custom_contrast and not tone,
             c.exposure and cfg.custom_exposure,exposure and cfg.custom_local_exposure,
+            c.vignette and cfg.disable_vignette,c.film_grain and cfg.custom_film_grain,
+            c.vignette_strength and cfg.custom_vignette_strength and not (c.vignette and cfg.disable_vignette),
             c.lens_distortion and cfg.disable_lens_distortion,sdr and c.sdr_gamma and cfg.custom_sdr_gamma,
             sdr and c.sdr_brightness and cfg.custom_sdr_brightness),
         bloom_fog=count(view.bloom_on and c.bloom_intensity and cfg.custom_bloom_intensity,
@@ -350,7 +353,11 @@ end
 
 -- Controls retain the live configuration table, which changes in place.
 local reset_values={exposure=0,local_detail=1.5,bloom_intensity=1,volumetric_fog_brightness=1,volumetric_fog_density=1,
-    volumetric_fog_draw_distance=1,height_fog_density=1,fur_density=1,feather_density=1}
+    volumetric_fog_draw_distance=1,height_fog_density=1,fur_density=1,feather_density=1,
+    cascade_blend=.20,shadow_variance=1,vignette_strength_global=.30,vignette_strength_tent=.70,vignette_strength_cinematic=.45,
+    grain_amount=.015,grain_strength=.25,color_noise=.25,grain_density=.50,grain_contrast=1,grain_size=1}
+local use_default={fur_density=true,feather_density=true,grain_amount=true,grain_strength=true,color_noise=true,
+    grain_density=true,grain_contrast=true,grain_size=true}
 local display_keys={sdr_gamma=true,sdr_min_brightness=true,sdr_max_brightness=true}
 local control_cache
 local function controls_for(cfg,actions)
@@ -398,8 +405,8 @@ local function controls_for(cfg,actions)
     local function slider(id, key, format, description)
         local range=settings.ranges[key]
         local lo,hi=range[1],range[2]
-        if key=="sdr_min_brightness" then hi=math.min(hi,cfg.sdr_max_brightness-.001) end
-        if key=="sdr_max_brightness" then lo=math.max(lo,cfg.sdr_min_brightness+.001) end
+        if key=="sdr_min_brightness" then hi=math.min(hi,cfg.sdr_max_brightness-.0001) end
+        if key=="sdr_max_brightness" then lo=math.max(lo,cfg.sdr_min_brightness+.0001) end
         local size=text_size("M").y+2*PAD_Y
         local list=imgui.get_window_draw_list and imgui.get_cursor_screen_pos and Vector2f and imgui.get_window_draw_list()
         local icon=list and list.path_clear and list.path_arc_to and list.path_line_to and list.path_stroke
@@ -411,7 +418,10 @@ local function controls_for(cfg,actions)
         local changed,value=imgui.slider_float("##"..id,cfg[key],lo,hi,format)
         local density=key=="fur_density" or key=="feather_density"
         local active=density and imgui.is_item_active and imgui.is_item_active()
-        if changed and settings.finite(value) then actions.change(key,math.max(lo,math.min(hi,value)),active) end
+        if changed and settings.finite(value) then
+            local typed=settings.clamp(key,value)
+            if settings.fits_brightness(cfg,key,typed) then actions.change(key,typed,active) end
+        end
         if active then dragging=key
         elseif dragging==key then
             dragging=nil
@@ -420,13 +430,14 @@ local function controls_for(cfg,actions)
         if description then hint(description,id) end
         imgui.same_line()
         local target=reset_values[key]
-        local message=(key=="fur_density" or key=="feather_density") and "Reset to default: " or "Reset to vanilla: "
+        local message=use_default[key] and "Reset to default: " or "Reset to vanilla: "
         if target==nil then
             target=actions.original and actions.original(key)
             message=display_keys[key] and "Reset to the game's value: " or "Reset to the game's value here: "
         end
         -- Do not reset the other endpoint to make an invalid interval fit.
-        local valid=settings.finite(target) and target>=lo and target<=hi
+        local valid=settings.finite(target) and target==settings.clamp(key,target)
+            and settings.fits_brightness(cfg,key,target)
         local label=valid and string.format(format,target)
         local inactive=not valid or string.format(format,cfg[key])==label
         local pos=icon and imgui.get_cursor_screen_pos()
@@ -692,6 +703,85 @@ local function draw_color(cfg, view, actions, counts, toggle)
     end
 end
 
+local function draw_vignette(cfg,view,actions,caps,slider,toggle)
+    local disabled=caps.vignette and cfg.disable_vignette
+    if view.vignette_conflict then
+        warning("Vignette controls are paused. Turn off Camera in REFramework or the other tool, then reload the scene and toggle the vignette controls off and back on.")
+    end
+    if caps.vignette then
+        toggle("Disable vignette","disable_vignette",
+            "Remove the darkening at the edges of the screen. Suspends Custom vignette strength.")
+    else note("Disable vignette is unavailable.") end
+    if not caps.vignette_strength then note("Custom vignette strength is unavailable.");return end
+    if disabled and cfg.custom_vignette_strength then note("Custom vignette strength is suspended while Disable vignette is on.") end
+    toggle("Custom vignette strength","custom_vignette_strength",
+        "Adjust the darkening at the edges while keeping the game's fades. High values can darken the whole picture to black.",nil,disabled)
+    if cfg.custom_vignette_strength then
+        imgui.indent(INDENT)
+        toggle("Global vignette strength","vignette_strength_global_enabled",
+            "Use this strength wherever Global is selected. Turn it off to use the game's strength in those situations.",function()
+            slider("Global vignette strength value","vignette_strength_global","%.4f")
+        end,disabled)
+        subsection("Situation overrides###vignette_situations",false,function()
+            if view.vignette_situation and view.vignette_situation~="Unknown" then
+                imgui.spacing();note("Current situation: "..view.vignette_situation)
+            end
+            imgui.begin_disabled(not cfg.enabled or disabled==true)
+            local grid=imgui.set_cursor_pos and imgui.get_cursor_pos and Vector2f
+            local label_w=text_width("Title screen and cutscenes")+2*GAP
+            local combo_w=text_width("Vanilla")+2*PAD_X+text_size("A").y+2*PAD_Y+4
+            local full=field_width()
+            local columns=grid and full>=label_w+combo_w+140
+            for _,context in ipairs(settings.vignette_situations) do
+                local label,key=context.label,context.key
+                local id=label.." vignette strength"
+                local mode=cfg[key.."_mode"]
+                local p=columns and imgui.get_cursor_pos()
+                if columns then imgui.set_cursor_pos(Vector2f.new(p.x,p.y+PAD_Y)) end
+                text(label,mode~=0 and petal or muted)
+                if columns then imgui.set_cursor_pos(Vector2f.new(p.x+label_w,p.y)) end
+                imgui.set_next_item_width(columns and combo_w or field_width())
+                local changed,value=imgui.combo("##"..id.." mode",mode+1,settings.vignette_modes)
+                if changed then actions.change(key.."_mode",value-1);mode=cfg[key.."_mode"] end
+                hint("Global: Follow Global vignette strength, or vanilla if it is off.\nVanilla: Keep the game's strength.\nCustom: Use a separate strength here.",label)
+                if mode==2 then
+                    if columns then imgui.set_cursor_pos(Vector2f.new(p.x+label_w,imgui.get_cursor_pos().y))
+                    else imgui.indent(INDENT) end
+                    slider(id,key,"%.4f")
+                    if not columns then imgui.unindent(INDENT) end
+                else
+                    local global=mode==0 and cfg.vignette_strength_global_enabled
+                    local aside=global and string.format("%.4f · Global",cfg.vignette_strength_global) or "Vanilla"
+                    if columns and full-label_w-combo_w-GAP>=text_width(aside) then imgui.same_line() end
+                    text(aside,global and muted or faint)
+                end
+                imgui.spacing()
+            end
+            imgui.end_disabled()
+        end)
+        imgui.unindent(INDENT)
+        imgui.spacing()
+    end
+end
+
+local function draw_grain(slider,toggle)
+    toggle("Custom film grain","custom_film_grain",
+        "Add a moving layer of film grain. Strong grain can obscure fine details.",function()
+        caption("Grain amount")
+        slider("Grain amount","grain_amount","%.6f","Set how much of the grain layer blends into the picture. 0 hides it.")
+        caption("Grain strength")
+        slider("Grain strength","grain_strength","%.4f","Adjust the intensity of the grain. This can also brighten or darken the picture.")
+        caption("Color noise")
+        slider("Color noise","color_noise","%.4f","Add colored speckles to the grain. 0 removes the color noise.")
+        caption("Grain density")
+        slider("Grain density","grain_density","%.4f","Set how much of the picture the grain covers. Higher values fill in more gaps.")
+        caption("Grain contrast")
+        slider("Grain contrast","grain_contrast","%.4f","Adjust the contrast of the grain.")
+        caption("Grain size")
+        slider("Grain size","grain_size","%.0f","Set the size of the speckles. Higher values make the pattern coarser.")
+    end)
+end
+
 local methods={"Blurred luminance (vanilla)","Legacy","Off"}
 local method_keys={"blurred","legacy","off"}
 local method_index={blurred=1,legacy=2,off=3}
@@ -701,7 +791,7 @@ local function draw_image(cfg, view, actions, caps, counts, tone_off, slider, to
         if caps.contrast or caps.fxaa then heading("Detail & contrast") end
         if caps.contrast then
             toggle("Custom contrast", "custom_contrast", "Adjust the contrast of the rendered scene.",
-                function() slider("Contrast", "contrast") end, tone_off)
+                function() slider("Contrast", "contrast", "%.4f") end, tone_off)
         end
         if caps.fxaa then
             toggle("Disable FXAA", "disable_fxaa", "Remove the FXAA pass the game applies on top of TAA, including with upscalers. Edges get sharper; fine detail may shimmer slightly more.")
@@ -731,10 +821,12 @@ local function draw_image(cfg, view, actions, caps, counts, tone_off, slider, to
                 elseif method=="off" and not caps.local_exposure then note("Turning off local exposure is unavailable.") end
             end)
         end
+        heading("Lens & film")
         if caps.lens_distortion then
-            heading("Lens")
             toggle("Disable lens distortion", "disable_lens_distortion", "Remove the game's lens distortion, which magnifies the center of the image and bends the edges. You see slightly more at the edges of the screen.")
         end
+        draw_vignette(cfg,view,actions,caps,slider,toggle)
+        if caps.film_grain then draw_grain(slider,toggle) else note("Custom film grain is unavailable.") end
         if view.read_display then view.read_display() end
         local sdr = view.hdr == "SDR"
         if caps.sdr_gamma or caps.sdr_brightness then
@@ -749,8 +841,8 @@ local function draw_image(cfg, view, actions, caps, counts, tone_off, slider, to
         end
         if caps.sdr_brightness then
             toggle("Custom SDR brightness", "custom_sdr_brightness", "Adjust the darkest and brightest levels of the SDR image.", function()
-                slider("Min brightness", "sdr_min_brightness", "Min  %.3f", "Darkest output level. Always stays below Max brightness.")
-                slider("Max brightness", "sdr_max_brightness", "Max  %.3f", "Brightest output level. Always stays above Min brightness.")
+                slider("Min brightness", "sdr_min_brightness", "Min  %.4f", "Darkest output level. Always stays below Max brightness.")
+                slider("Max brightness", "sdr_max_brightness", "Max  %.4f", "Brightest output level. Always stays above Min brightness.")
             end, not sdr)
         end
         end_section()
@@ -801,7 +893,7 @@ local function draw_bloom_fog(cfg, view, caps, counts, slider, toggle)
         if caps.volumetric_fog_draw_distance then
             toggle("Custom volumetric fog draw distance", "custom_volumetric_fog_draw_distance",
                 "Limit how far from the camera volumetric fog is drawn. Lower values clear the haze over distant scenery; very low values can show a visible edge where the fog ends.",
-                function() slider("Volumetric distance", "volumetric_fog_draw_distance", "%.3fx") end, disabled)
+                function() slider("Volumetric distance", "volumetric_fog_draw_distance", "%.4fx") end, disabled)
         end
 
         if caps.height_fog or caps.height_fog_density or caps.height_fog_opacity or caps.height_fog_start_distance then heading("Height fog") end
@@ -812,7 +904,7 @@ local function draw_bloom_fog(cfg, view, caps, counts, slider, toggle)
         end
         if caps.height_fog_opacity then
             toggle("Custom height fog opacity", "custom_height_fog_opacity", "Limit how opaque height fog can get. 0 is transparent and 1 allows full opacity.",
-                function() slider("Fog opacity", "height_fog_opacity") end, caps.height_fog and cfg.disable_height_fog)
+                function() slider("Fog opacity", "height_fog_opacity", "%.4f") end, caps.height_fog and cfg.disable_height_fog)
         end
         if caps.height_fog_start_distance then
             toggle("Custom height fog start distance", "custom_height_fog_start_distance", "Set how far from the camera height fog begins, in game units.",
@@ -873,8 +965,21 @@ local function draw_visibility(cfg,view,caps,counts,controls)
     group(settings.proximity_controls)
     heading("Dithering")
     error_message("Material dithering error",materials.hook or materials.density or materials.restore or materials.scan or materials.queue or materials.wake)
-    error_message("Shadow cascade error",shadows.light_hook or shadows.light_start or shadows.shadow)
     group(settings.dither_controls)
+    heading("Shadows")
+    error_message("Shadow error",shadows.light_hook or shadows.light_start or shadows.shadow or shadows.variance or shadows.writer)
+    if caps.shadow_variance then
+        controls.toggle("Custom shadow variance","custom_shadow_variance",
+            "Multiply the game's shadow variance. Higher values can soften edges and let light through shadows.",function()
+            controls.slider("Shadow variance","shadow_variance","%.2fx")
+        end)
+    else note("Custom shadow variance is unavailable.") end
+    if caps.cascade_blend then
+        controls.toggle("Custom cascade blend","custom_cascade_blend",
+            "Width of the band where one shadow cascade dithers into the next. 0 removes the dither but leaves a hard seam.",function()
+            controls.slider("Cascade blend","cascade_blend","%.4f")
+        end)
+    else note("Custom cascade blend is unavailable.") end
     heading("Gathering glow")
     error_message("Gathering glow error",errors.glow)
     if caps.gather_glow then

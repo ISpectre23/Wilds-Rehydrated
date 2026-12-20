@@ -112,6 +112,7 @@ local function library(saved,run)
                 assert(n==108)
                 if h.failure=="read" then error("bad read") end
                 if h.failure=="short" then return nil end
+                if h.failure=="boundary" then return TEX_HEADER:sub(1,76)..string.pack("<I4",0)..TEX_HEADER:sub(81) end
                 if h.failure=="tiles" then return TEX_HEADER:sub(1,66).."\0\0"..TEX_HEADER:sub(69) end
                 return h.failure=="header" and "BAD!"..TEX_HEADER:sub(5) or TEX_HEADER
             end,
@@ -239,7 +240,7 @@ check("turning off during refresh restores the game before remaining checks",fun
 end)
 
 check("short files, size mismatches and invalid tiles report an incomplete export",function()
-    for _,failure in ipairs({"short","length","tiles"}) do
+    for _,failure in ipairs({"short","length","tiles","boundary"}) do
         library({lut_enabled=true,replacement_lut=entry.id},function(h)
             h.failure=failure
             h.frame();h.frame()
@@ -491,7 +492,7 @@ check("entry reset, brightness edits and independent error recovery",function()
     actions.change("custom_contrast",true)
     actions.change("sdr_max_brightness",.4)
     actions.change("sdr_min_brightness",.7)
-    assert(cfg.sdr_min_brightness==0 and cfg.sdr_max_brightness==1)
+    assert(cfg.sdr_min_brightness==0 and cfg.sdr_max_brightness==.4)
     frame();assert(view.effect_error:find("temporary"))
     bad=false;frame();assert(not view.effect_error)
     reset();assert(restored.exposure and restored.display and restored.render_properties
@@ -589,7 +590,7 @@ end)
 
 check("every boolean setting has a known role in the idle gate",function()
     local options={enabled=true,lut_enabled=true,use_lut_overrides=true,hunter_fade_self_only=true,
-        allow_scenery_fade_in_combat=true}
+        allow_scenery_fade_in_combat=true,vignette_strength_global_enabled=true}
     for key,v in pairs(settings.defaults()) do
         if type(v)=="boolean" then
             assert(options[key] or key:match("^preserve_cinematic_") or key:match("^custom_")

@@ -70,18 +70,25 @@ return function(cfg,view,fail)
     local outer="Art/Model/Character/ch00/800/2000/ch00_800_2000.mesh"
     local fur,feathers={},{}
     local body="Art/Model/Character/ch07/000/0000/ch07_000_0000.mesh"
-    local object_name=method("via.GameObject","get_Name()")
-    local function plume_group(name)
-        if name=="ch07_000_0000_feather" or name=="ch07_000_0000_feather2" then return feathers end
+    local alabaster="Art/Model/Character/ch07/000/0150/ch07_000_0150.mesh"
+    local outfits={
+        [body]={Body_000=true,Body_001=true,Body_500=true},
+        [alabaster]={Body_016=true},
+    }
+    for i=2,6 do
+        local path=string.format("Art/Model/Character/ch07/000/00%d0/ch07_000_00%d0.mesh",i,i)
+        outfits[path]={["Body_00"..(i+1)]=true}
     end
-    -- Alternate outfits reuse the same material names. Even the base mesh
-    -- can be shared by multiple prefabs with different visibility settings.
-    local function supported(o,file,plume)
-        if file~=body then return not plume and not file:find("/ch07/",1,true) end
-        if not plume or not object_name then return false end
+    local object_name=method("via.GameObject","get_Name()")
+    local plume_layers={ch07_000_0000_feather=1,ch07_000_0000_feather2=2,ch07_000_0000_feather3=3}
+    -- Mesh paths and material names can both be shared between outfits.
+    -- Match the prefab too and keep the extra layer specific to Alabaster.
+    local function supported(o,file,layer)
+        if not layer then return not file:find("/ch07/",1,true) end
+        local names=outfits[file]
+        if not names or not object_name or layer==3 and file~=alabaster then return false end
         local go=game_object:call(o)
-        local name=go and object_name:call(go)
-        return name=="Body_000" or name=="Body_500"
+        return go and names[object_name:call(go)]
     end
     local function discard(id)
         owned[id],fur[id],feathers[id]=nil,nil,nil
@@ -90,6 +97,10 @@ return function(cfg,view,fail)
     -- Each offset has the same double spacing as the target float.
     -- Adding and subtracting it rounds the cutoff without allocating a string.
     local function single(v)
+        -- Exactly one still admits fully opaque tips. Stop just beyond it.
+        -- Never pass a negative cutoff to the logarithm.
+        if v<=0 then return 0.0 end
+        if v>1 then v=1.001 end
         local offset=2.0^(29+math.floor(math.log(v,2)))
         return (offset+v)-offset
     end
@@ -100,7 +111,13 @@ return function(cfg,view,fail)
         else v=.10+(1-value)*(value<1 and .55 or .07) end
         return single(v)
     end
-    local fur_target,feather_target
+    local fur_target,feather_target,last_feather_density
+    local function layer_target(s,common)
+        if s.thin and cfg.feather_density<1 then
+            return single(.10+(1-cfg.feather_density)*(s.thin-.10))
+        end
+        return common
+    end
     -- Materials can share a name without sharing their variable layout.
     -- Treat the last index as a hint and check the name before using it.
     local dither_indices,cutoff_indices,hair_indices={},{},{}
@@ -161,7 +178,7 @@ return function(cfg,view,fail)
         local n=count:call(o)
         if n~=r.count then return true end
         for j,s in pairs(r.slots) do
-            if s.group==group and j<n then cutoff(o,j,s,to) end
+            if s.group==group and j<n then cutoff(o,j,s,layer_target(s,to)) end
         end
     end
     local function refresh(group,to)
@@ -177,7 +194,9 @@ return function(cfg,view,fail)
         local force=again
         changed,again=false,false
         if force or fur_target~=f then refresh(fur,f) end
-        if force or feather_target~=p then refresh(feathers,p) end
+        -- One layer may still change after the common cutoff reaches its end.
+        if force or last_feather_density~=cfg.feather_density then refresh(feathers,p) end
+        last_feather_density=cfg.feather_density
         fur_target,feather_target=f,p
         if not again then errors.density=nil end
     end
@@ -264,12 +283,12 @@ return function(cfg,view,fail)
                 local k=locate(o,j,name,dither_indices,"UseTempDither")
                 if k then
                     local v=read:call(o,j,k)
-                    local plume=plume_group(name)
+                    local plume=plume_layers[name]
                     if finite(v) and (v~=0 or plume or name=="AirouFace") then
                         local file=filename(o)
                         if not file then return true end
                         if kind==2 and not supported(o,file,plume) then goto skip end
-                        local bucket=plume or (name=="AirouFace" and file==outer and fur)
+                        local bucket=plume and feathers or (name=="AirouFace" and file==outer and fur)
                         -- A high cutoff can erase entire tufts without dithering.
                         -- Check each slot before writing, even when names match.
                         if kind==2 and not bucket then
@@ -302,7 +321,8 @@ return function(cfg,view,fail)
                             bucket[id]=r
                             local to=feather_target
                             if bucket==fur then to=fur_target end
-                            cutoff(o,j,s,to)
+                            s.thin=file==alabaster and (plume==2 and .50 or .55) or nil
+                            cutoff(o,j,s,layer_target(s,to))
                         end
                     end
                 end

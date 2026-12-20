@@ -232,7 +232,12 @@ return function(cfg,view,fail)
     local master=field(manager,"_MasterPlCamera")
     local character=field("app.PlayerCameraController","_OwnerCharacter")
     caps.scenery_combat=not not (caps.scenery and boss and master and character)
-    local player_camera,hunter
+    local combat_check=interval(0.25)
+    local combat_manager,player_camera,hunter,in_combat
+    local function clear_combat()
+        combat_manager,player_camera,hunter,in_combat=nil,nil,nil,false
+        errors.combat=nil
+    end
     local function allow_fade(cam)
         -- Keep the wrapper alive between frames, but recheck both links.
         -- The same camera can switch owners without a scene change.
@@ -299,17 +304,22 @@ return function(cfg,view,fail)
         local scenery=caps.scenery and active("disable_scenery_fade")
         local highlight=caps.gather_glow and active("disable_gathering_glow")
         local combat=scenery and cfg.allow_scenery_fade_in_combat
-        if not combat then player_camera,hunter=nil,nil;errors.combat=nil end
+        if not combat and combat_manager then clear_combat() end
         if not scenery and requested then guarded("scenery",restore_request) end
         if not highlight and glow_owner then guarded("glow",restore_glow) end
         if not scenery and not highlight then return end
         local cam=sdk.get_managed_singleton(manager)
-        if not cam then return end
-        if combat then
-            local ok,allow=true,false
-            if caps.scenery_combat then ok,allow=pcall(allow_fade,cam) end
-            if ok then errors.combat=nil else problem("combat",allow) end
-            if ok and allow then
+        if not cam then clear_combat();return end
+        if combat and caps.scenery_combat then
+            -- Never reuse the previous manager's result, even inside the interval.
+            local changed=cam~=combat_manager
+            if combat_check.due(changed) then
+                if changed then cam:add_ref();combat_manager=cam end
+                local ok,allow=pcall(allow_fade,cam)
+                in_combat=ok and allow
+                if ok then errors.combat=nil else problem("combat",allow) end
+            end
+            if in_combat then
                 scenery=false
                 if requested then guarded("scenery",restore_request) end
             end
@@ -397,7 +407,7 @@ return function(cfg,view,fail)
             guarded("monster",update_camera,false)
         end
         busy=mask~=0 or dirty or requested~=nil or glow_owner~=nil or monsters or owner~=nil
-            or errors.monster~=nil or player_camera~=nil or hunter~=nil or errors.combat~=nil
+            or errors.monster~=nil or combat_manager~=nil or errors.combat~=nil
     end
     function api.pending() return busy end
     function api.reset() stopped=true;api.tick() end

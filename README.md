@@ -1,5 +1,5 @@
 <p align="center">
-  <img alt="Wilds Rehydrated" src="docs/images/logos/monhun/wilds-rehydrated-monhun-full.svg" width="890">
+  <img alt="Wilds Rehydrated" src="docs/images/logos/monhun/wilds-rehydrated-monhun-animated.svg" width="890">
 </p>
 
 <p align="center"><i>The game finally looks alive.</i></p>
