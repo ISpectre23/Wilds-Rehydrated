@@ -7,7 +7,7 @@ reframework/     Lua script, modules and title font
 natives/         Custom LUT folder instructions
 tests/           Test runner, Lua behavior suites and packager tests
 tools/           Packager, comparison viewer and reference LUT converter
-docs/            Development notes and logos
+docs/            Development notes, menu design and logos
 modinfo.ini      Fluffy Mod Manager metadata
 thumbnail.png    Image referenced by modinfo.ini
 dist/            Generated packages, ignored by Git
@@ -194,6 +194,8 @@ To match an exact game type, compare the object's type definition with the store
 See REFramework's [JSON API](https://refdocs.praydog.com/api/json.html) and [file access rules](https://refdocs.praydog.com/api/fs.html).
 
 ## Menu
+
+The rules for its layout, labels, tooltips and colors are in [Menu design](MENU_DESIGN.md).
 
 - The first two bounds of each setting are for dragging. Optional `min_limit` and `max_limit` extend the bounds independently for direct input, loading and presets. Apply the same clamp in the menu and in settings. Round integer controls after clamping.
 - Vanilla applies the default visual settings. Slider reset uses the neutral multiplier, a fixed default, the live scene original or the game's display option. Reset is disabled without a valid target or when the displayed value already matches. It never changes the parent switch. A local value beyond the bar can still be restored if it fits the direct input limits and preserves the brightness interval. The draw list does not inherit ImGui's disabled tint. Use reset_ink for an enabled icon and faint for a disabled one because the Lua binding exposes no text color getter.
