@@ -55,7 +55,7 @@ python tests/run_tests.py --fixture <Wilds LUT>
 python tools/package_mod.py
 ```
 
-The tests need at least one `.tex.241106027` LUT exported by ReShade LUT Baker; `--fixture` can be repeated. The packager compiles the Lua files with a Lua 5.4 `luac`; [DEVELOPMENT.md](docs/DEVELOPMENT.md) explains how to set it up, how to build previews, how the script runs and the rules the code follows. Builds go to `dist/`. Local research and reference files live in `archive/`. Both folders stay out of Git.
+The tests need at least one `.tex.241106027` LUT exported by ReShade LUT Baker; `--fixture` can be repeated. [DEVELOPMENT.md](docs/DEVELOPMENT.md) explains how to build previews, how the script runs and the rules the code follows. Builds go to `dist/`. Local research and reference files live in `archive/`. Both folders stay out of Git.
 
 ## How it's made
 
@@ -71,4 +71,4 @@ Built with [REFramework](https://github.com/praydog/REFramework) and its [offici
 
 ## License
 
-Wilds Rehydrated is source-available under the [MIT License with the Commons Clause](LICENSE). You can use, modify and share it for free, but you can't sell it, or a product or service whose value comes substantially from it. The title font keeps its own license. The Wilds Rehydrated name and logos aren't covered: you can use them to talk about the mod or link to it, and that's it.
+Wilds Rehydrated is released under the [MIT License](LICENSE). The title font keeps its own license. The Wilds Rehydrated name and logos aren't covered: you can use them to talk about the mod or link to it, and that's it.

@@ -1,4 +1,4 @@
-"""Check packager contents and rejection of invalid production bytecode."""
+"""Check packager contents and rejection of invalid ZIPs."""
 from hashlib import sha256
 from pathlib import Path
 import runpy
@@ -41,85 +41,32 @@ def rejected(source, modules, mode, missing):
         assert list((root / "dist").rglob("*.zip")) == [archive], "No other ZIP should be created"
 
 
-def check_production_guards():
-    packager = runpy.run_path(str(ROOT / "tools/package_mod.py"))
-    build = packager["build_archive"]
-    autorun = packager["AUTORUN"]
-    header = packager["LUA_HEADER"]
-    name = autorun / "WildsRehydrated/lut.lua"
-    relative = name.relative_to(autorun).as_posix()
-    chunkname = ("@" + relative).encode("utf-8")
-    good_chunk = header + b"\x01" + bytes([0x80 | (len(chunkname) + 1)]) + chunkname
-    version_check = packager["compiler"]
-    with patch("shutil.which", return_value=sys.executable), \
-         patch.dict(version_check.__globals__, run_luac=lambda *_: "Lua 5.3.6"):
-        try:
-            version_check("luac")
-        except ValueError as error:
-            assert "must report Lua 5.4" in str(error)
-        else:
-            raise AssertionError("A Lua 5.3 compiler was accepted")
-    print("PASS package bytecode: wrong luac version fails")
-
-    check_path_leaks = packager["check_path_leaks"]
-    check_path_leaks(good_chunk + b"\x00HTTPS://example.org/mod", relative, {})
-    print("PASS package bytecode: URLs are not Windows drive paths")
-
-    with tempfile.TemporaryDirectory(prefix="wilds-bytecode-test-") as directory:
+def check_failed_verification():
+    build = runpy.run_path(str(ROOT / "tools/package_mod.py"))["build_archive"]
+    name = Path(MODULE)
+    checks = (
+        (dict(testzip=lambda _: name.as_posix()), "CRC verification failed"),
+        (dict(namelist=lambda _: []), "CRC verification failed"),
+        (dict(read=lambda *_: b"changed"), "ZIP contents differ"),
+    )
+    with tempfile.TemporaryDirectory(prefix="wilds-verification-test-") as directory:
         root = Path(directory)
-        source = root / name
-        source.parent.mkdir(parents=True)
-        source.write_bytes(b"return {}\n")
+        (root / name).parent.mkdir(parents=True)
+        (root / name).write_bytes(b"return {}\n")
         target = root / "dist/release.zip"
-        leaks = (
-            (b"D:\\somewhere", "absolute path"),
-            (b"x:/.hidden", "absolute path"),
-            (b"/uSeRs/sample", "absolute path"),
-            (b"\\HoMe\\sample", "absolute path"),
-            (b"/LOCAL/Account-dir", "home directory"),
-            (b"BUILD_ACCOUNT", "username"),
-            (b"\\Work\\Repo", "repository path"),
-        )
-        invalid = (
-            (b"return {}", "expected Lua 5.4 bytecode"),
-            (good_chunk.replace(header, header[:-1] + bytes([header[-1] ^ 1]), 1), "expected Lua 5.4 bytecode"),
-            (header + b"\x01\x80", "retain its relative source name"),
-        )
-        for compiled, message in (*invalid, *((good_chunk + b"\x00" + leak, label) for leak, label in leaks)):
-            def fake_compile(executable, args, cwd):
-                assert cwd != root / autorun
-                assert args == ["-o", relative, relative], args
-                (cwd / relative).write_bytes(compiled)
-
-            with patch.dict(build.__globals__, run_luac=fake_compile, ROOT=Path("/work/repo")), \
-                 patch("pathlib.Path.home", return_value=Path("/local/account-dir")), \
-                 patch("getpass.getuser", return_value="build_account"):
-                try:
-                    build(root, [name], target, None, "luac")
-                except ValueError as error:
-                    assert relative in str(error) and message in str(error), error
-                else:
-                    raise AssertionError(f"Invalid bytecode passed the build guard: {message}")
-            assert not list(target.parent.rglob("*.zip"))
-            assert source.read_bytes() == b"return {}\n"
-        def reject_parse(executable, args, cwd):
-            if args[0] == "-o":
-                (cwd / relative).write_bytes(good_chunk)
-                return
-            assert args == ["-p", relative]
-            raise ValueError("invalid instructions")
-
+        target.parent.mkdir()
         target.write_bytes(b"existing")
-        with patch.dict(build.__globals__, run_luac=reject_parse):
-            try:
-                build(root, [name], target, None, "luac")
-            except ValueError as error:
-                assert str(error) == "invalid instructions"
-            else:
-                raise AssertionError("The parser must validate every chunk")
-        assert target.read_bytes() == b"existing"
-    print("PASS package bytecode: failed parse preserves the previous ZIP")
-    print("PASS package bytecode: invalid chunks and path leaks stop the build before writing a ZIP")
+        for methods, message in checks:
+            with patch.multiple(ZipFile, **methods):
+                try:
+                    build(root, [name], target, None)
+                except ValueError as error:
+                    assert message in str(error), error
+                else:
+                    raise AssertionError(f"An invalid ZIP passed verification: {message}")
+            assert target.read_bytes() == b"existing"
+            assert list(target.parent.iterdir()) == [target]
+    print("PASS package contents: failed ZIP verification preserves the previous ZIP")
 
 
 def check_archive_contents(source=SOURCE):
@@ -161,22 +108,7 @@ def check_archive_contents(source=SOURCE):
             path.write_bytes(b"return {}" if name.suffix == ".lua" else b"fixture")
         (root / "LICENSE").write_bytes(license_bytes)
         (root / "thumbnail.png").write_bytes(thumbnail)
-        packager = runpy.run_path(str(tool))
-        package = packager["main"]
-        header = packager["LUA_HEADER"]
-
-        parsed = []
-
-        def fake_luac(executable, args, cwd):
-            if args[0] == "-o":
-                _, output, relative = args
-                assert output == relative and not Path(relative).is_absolute()
-                chunkname = ("@" + relative).encode("utf-8")
-                (cwd / relative).write_bytes(header + b"\x01" + bytes([0x80 | (len(chunkname) + 1)]) + chunkname)
-            else:
-                parsed.append(args[1])
-                assert args[0] == "-p" and (cwd / args[1]).read_bytes().startswith(header)
-
+        package = runpy.run_path(str(tool))["main"]
         metadata = b"Name=Wilds Rehydrated\r\nVersion=6.0.0\r\nDescription=Keep this.\r\nScreenshot=thumbnail.png\r\n"
         (root / "modinfo.ini").write_bytes(metadata)
         for preview in (False, True):
@@ -184,10 +116,7 @@ def check_archive_contents(source=SOURCE):
             lua_source = f'local VERSION = "{version}"\n'.encode("utf-8")
             (root / entrypoint).write_bytes(lua_source)
             argv = [str(tool), "--preview"] if preview else [str(tool)]
-            with patch.object(sys, "argv", argv), \
-                 patch.dict(package.__globals__, compiler=lambda _: ("luac", "Lua 5.4.3"), run_luac=fake_luac), \
-                 patch("pathlib.Path.home", return_value=Path("/fixture/home-dir")), \
-                 patch("getpass.getuser", return_value="fixture_account"):
+            with patch.object(sys, "argv", argv):
                 config = root / "modinfo.ini"
                 config.write_bytes(metadata.replace(b"thumbnail.png", b"missing.png"))
                 try:
@@ -209,8 +138,6 @@ def check_archive_contents(source=SOURCE):
                     config.write_bytes(metadata)
                     print("PASS package release: mismatched versions are rejected")
                 package()
-            assert sorted(parsed) == ([] if preview else sorted(n.relative_to(autorun).as_posix() for n in expected if n.suffix == ".lua"))
-            parsed.clear()
             folder = root / "dist"
             if preview:
                 folder = folder / "previews" / "6.0.0"
@@ -223,8 +150,6 @@ def check_archive_contents(source=SOURCE):
                     payload = archive.read(name.as_posix())
                     if name == license_entry:
                         assert payload == license_bytes, "Packaged license must match the repository LICENSE byte for byte"
-                    elif name.suffix == ".lua" and not preview:
-                        assert payload.startswith(header)
                     elif name == Path("modinfo.ini") and preview:
                         assert payload == metadata.replace(b"Name=Wilds Rehydrated", b"Name=Wilds Rehydrated - Preview").replace(
                             b"Version=6.0.0", b"Version=6.0.0-preview.6")
@@ -260,10 +185,10 @@ def main():
         "reframework/autorun/WildsRehydrated/unlisted_two.lua"]
     rejected(SOURCE, additions, "--preview", additions)
     print("PASS package contents: newly added Lua modules must be included and all missing paths are reported")
-    check_production_guards()
+    check_failed_verification()
     check_archive_contents()
     check_removed_nexus_option()
-    print("8 package tests passed")
+    print("6 package tests passed")
 
 
 if __name__ == "__main__":

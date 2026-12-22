@@ -3,7 +3,6 @@
 
 # Development environments and generated output
 /.venv/
-/.local/
 /dist/
 __pycache__/
 *.py[cod]

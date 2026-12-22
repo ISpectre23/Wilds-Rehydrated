@@ -223,7 +223,7 @@ python tests/run_tests.py --deps path/to/python-dependencies --fixture path/to/e
 
 What the tests cover:
 
-- `test_package_mod.py` runs first and checks the packager with a simulated `luac`, so it doesn't need one installed.
+- `test_package_mod.py` runs first and checks the packager's file list, metadata and ZIP verification.
 - `test_comparison_viewer.py` checks the HTML build, catalog validation and escaping without a browser.
 - The runner then checks each fixture with `custom_luts.check` and compiles every Lua file.
 - Each Lua suite runs in a fresh host with a fixed `os.clock`. Advance time explicitly to test a deadline. `test_exposure.lua`, `test_display.lua` and `test_render_properties.lua` share `render_host.lua`. `test_visibility.lua`, `test_shadows.lua` and `test_materials.lua` share `visibility_host.lua`. `test_lut.lua` covers the adapter and `test_mod.lua` covers startup, preset actions and saves. Both use `lut_host.lua`. The remaining suites cover the menu, saved data and delayed writes, shared preset files and settings validation.
@@ -238,11 +238,9 @@ The packager builds one ZIP per release, and that same ZIP goes to Nexus Mods an
 python tools/package_mod.py
 ```
 
-It reads the version from `WildsRehydrated.lua`, which must match the one in `modinfo.ini`, and writes `dist/WildsRehydrated-v<version>.zip`. The Lua files are compiled to Lua 5.4 bytecode and keep their names, relative source paths and line numbers, so errors in the REFramework log still point to the right file and line.
+It reads the version from `WildsRehydrated.lua`, which must match the one in `modinfo.ini`, and writes `dist/WildsRehydrated-v<version>.zip`. The Lua files ship as source, exactly as they are in the repository.
 
-Compiling needs a Lua 5.4 `luac` with 4-byte instructions, 64-bit integers and double-precision floats. The builds use Lua 5.4.3, the same as Rise Rehydrated's, and REFramework loads them in Wilds. Pass it with `--luac`, set `LUAC`, put it in `.local/lua54/` or on PATH.
-
-Previews ship the Lua source instead:
+To build a preview:
 
 ```powershell
 python tools/package_mod.py --preview
@@ -252,7 +250,7 @@ The version must contain `-preview.`. Before the first release, keep `Version` i
 
 Both builds contain exactly the same files: the Lua script and its modules, the custom LUT folder's README, the title font and its license, `modinfo.ini`, `thumbnail.png` and the license, as `reframework/autorun/WildsRehydrated/LICENSE.txt`. Documentation (`README.md` and `docs/`), tests, tools, `archive/` and your own custom LUTs never go in.
 
-Before anything reaches `dist/`, the packager checks that every Lua module is on its list, that no compiled file contains a local path, that every compiled file loads, and that every file in the ZIP matches the staged copy. If a check fails, nothing is written and existing ZIPs stay untouched. A successful build replaces a ZIP with the same name, so don't rebuild a version that's already published or approved.
+Before anything reaches `dist/`, the packager checks that every Lua module is on its list and that every file in the ZIP matches the staged copy. If a check fails, nothing is written and existing ZIPs stay untouched. A successful build replaces a ZIP with the same name, so don't rebuild a version that's already published or approved.
 
 ## Reference LUT converter
 

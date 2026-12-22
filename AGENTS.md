@@ -189,8 +189,8 @@ Menu text:
 - When the code relies on how the game behaves, also test the behavior it doesn't expect: a call that writes nothing, a call that writes the mod's own value, and a writer the mod doesn't watch.
 - The suite runs against a simulated REFramework, so it can't prove what the game does. List what still needs an in-game check, and never report in-game results you didn't see.
 - Previews: give the build the next preview number in `VERSION` in `WildsRehydrated.lua` (`x.y.z-preview.N`) and run `python tools/package_mod.py --preview`. Until the first release, `modinfo.ini` carries the same version; after it, `modinfo.ini` stays at the last release. Its name stays "Wilds Rehydrated": only the copy inside the preview ZIP gets the preview name and version.
-- Releases: `VERSION` and `modinfo.ini` match, and `python tools/package_mod.py` compiles with a Lua 5.4 `luac` (see Packaging in `docs/DEVELOPMENT.md`). A build overwrites a ZIP with the same name, so never rebuild a version that's published or approved.
-- Release builds are plain Lua bytecode that keeps line numbers. Don't add obfuscation, minification or stripping.
+- Releases: `VERSION` and `modinfo.ini` match, and `python tools/package_mod.py` builds the ZIP (see Packaging in `docs/DEVELOPMENT.md`). A build overwrites a ZIP with the same name, so never rebuild a version that's published or approved.
+- Every build ships the readable Lua source. Don't add bytecode, obfuscation, minification or stripping.
 
 ## Report
 

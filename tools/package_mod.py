@@ -1,13 +1,9 @@
-"""Build a source preview or a production ZIP with Lua 5.4 bytecode."""
+"""Build a release or preview ZIP."""
 import argparse
-import getpass
 import hashlib
-import os
 from pathlib import Path
 import re
 import shutil
-import struct
-import subprocess
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -15,79 +11,9 @@ from zipfile import ZIP_DEFLATED, ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 AUTORUN = Path("reframework/autorun")
 LICENSE_ENTRY = AUTORUN / "WildsRehydrated/LICENSE.txt"
-LUA_HEADER = b"\x1bLua\x54\x00\x19\x93\r\n\x1a\n\x04\x08\x08" + struct.pack("<qd", 0x5678, 370.5)
-PATH_MARKERS = re.compile(r"(?<![a-z])[a-z]:/|/users/|/home/")
 
 
-def compiler(command):
-    local = ROOT / ".local/lua54" / ("luac.exe" if os.name == "nt" else "luac")
-    requested = command or os.environ.get("LUAC") or (str(local) if local.is_file() else "luac")
-    executable = shutil.which(requested)
-    if executable is None:
-        raise ValueError("Lua 5.4 luac is required. Set LUAC, use --luac, or put luac on PATH.")
-    executable = str(Path(executable).resolve())
-    version = run_luac(executable, ["-v"], ROOT).strip()
-    if not re.match(r"Lua 5\.4(?=\.|\s|$)", version):
-        raise ValueError("luac -v must report Lua 5.4.x.")
-    return executable, version
-
-
-def run_luac(executable, args, cwd):
-    result = subprocess.run([executable, *args], cwd=cwd, capture_output=True,
-                            encoding="utf-8", errors="replace")
-    if result.returncode:
-        raise ValueError(f"luac {' '.join(args)} failed: {(result.stderr or result.stdout).strip()}")
-    return result.stdout or result.stderr
-
-
-def normalize_path(value):
-    return value.replace("\\", "/").casefold()
-
-
-def check_path_leaks(data, relative, private_values):
-    # Decode valid UTF-8 for case folding while retaining the other byte values.
-    contents = normalize_path(data.decode("utf-8", errors="surrogateescape"))
-    if PATH_MARKERS.search(contents):
-        raise ValueError(f"{relative}: compiled Lua contains an absolute path.")
-    for label, value in private_values.items():
-        if value and value in contents:
-            raise ValueError(f"{relative}: compiled Lua contains the build {label}.")
-
-
-def chunk_source(data):
-    # Lua 5.4 stores the source string length plus one in big-endian groups of seven bits.
-    start = len(LUA_HEADER) + 1  # Skip the main function's upvalue count.
-    size = 0
-    for end in range(start, min(start + 10, len(data))):
-        byte = data[end]
-        size = (size << 7) | (byte & 0x7f)
-        if byte & 0x80:
-            return data[end + 1:end + size] if size else b""
-    return b""
-
-
-def compile_scripts(stage, names, executable):
-    private_values = {label: normalize_path(value) for label, value in {
-        "home directory": str(Path.home()), "username": getpass.getuser(),
-        "repository path": str(ROOT),
-    }.items()}
-    autorun = stage / AUTORUN
-    for name in names:
-        if name.suffix != ".lua":
-            continue
-        relative = name.relative_to(AUTORUN).as_posix()
-        run_luac(executable, ["-o", relative, relative], autorun)
-        data = (stage / name).read_bytes()
-        if not data.startswith(LUA_HEADER):
-            raise ValueError(f"{relative}: expected Lua 5.4 bytecode with 4-byte instructions, "
-                             "64-bit integers, and little-endian doubles.")
-        check_path_leaks(data, relative, private_values)
-        if chunk_source(data) != ("@" + relative).encode("utf-8"):
-            raise ValueError(f"{relative}: compiled Lua must retain its relative source name.")
-        run_luac(executable, ["-p", relative], autorun)
-
-
-def build_archive(root, names, target, preview_metadata, executable):
+def build_archive(root, names, target, preview_metadata):
     target.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".package-", dir=target.parent) as temp:
         stage = Path(temp)
@@ -99,8 +25,6 @@ def build_archive(root, names, target, preview_metadata, executable):
             else:
                 source = root / ("LICENSE" if name == LICENSE_ENTRY else name)
                 shutil.copy2(source, staged)
-        if executable:
-            compile_scripts(stage, names, executable)
 
         pending = stage / target.name
         with ZipFile(pending, "w", ZIP_DEFLATED) as archive:
@@ -118,8 +42,7 @@ def build_archive(root, names, target, preview_metadata, executable):
 def main():
     root = ROOT
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--preview", action="store_true", help="Package Lua source under dist/previews/<base version> with preview metadata.")
-    parser.add_argument("--luac", help="Path to a Lua 5.4 compiler for production ZIPs.")
+    parser.add_argument("--preview", action="store_true", help="Write the ZIP under dist/previews/<base version> with preview metadata.")
     args = parser.parse_args()
 
     entrypoint = root / AUTORUN / "WildsRehydrated.lua"
@@ -172,19 +95,15 @@ def main():
         target = target / "previews" / version.split("-preview", 1)[0]
     target /= f"WildsRehydrated-v{version}.zip"
     try:
-        executable = None
-        if not args.preview:
-            executable, version_info = compiler(args.luac)
-            print(version_info)
         build_archive(root, [path.relative_to(root) for path in files], target,
-                      metadata_text if args.preview else None, executable)
+                      metadata_text if args.preview else None)
     except (OSError, ValueError) as err:
         parser.error(str(err))
     print(target)
     if args.preview:
-        print("PASS: preview keeps Lua source; metadata only changes Name/Version")
+        print("PASS: ZIP entries match the source files; preview metadata only changes Name/Version")
     else:
-        print("PASS: Lua 5.4 bytecode loads and all ZIP entries match the verified staging tree")
+        print("PASS: ZIP entries match the source files")
     print("SHA256: " + hashlib.sha256(target.read_bytes()).hexdigest())
 
 
